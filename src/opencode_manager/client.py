@@ -16,6 +16,7 @@ from opencode_ai import Opencode
 
 from .config import SessionContext, auth_headers, base_url, default_session_context, session_headers
 from .errors import PromptDeliveryError, SessionLookupError, WaitTimeoutError
+from .v2 import SessionAPI, observed_selection
 
 LOG = logging.getLogger(__name__)
 
@@ -95,6 +96,8 @@ def latest_message_role(messages: list[JsonDict]) -> str | None:
             continue
         role = info.get("role")
         if isinstance(role, str) and role:
+            if "type" in info and role not in {"user", "assistant", "system"}:
+                continue
             return role
     return None
 
@@ -159,9 +162,7 @@ def _assistant_message_has_step_finish(message: JsonDict) -> bool:
     parts = message.get("parts")
     if not isinstance(parts, list):
         return False
-    return any(
-        isinstance(part, dict) and part.get("type") == "step-finish" for part in parts
-    )
+    return any(isinstance(part, dict) and part.get("type") == "step-finish" for part in parts)
 
 
 def assistant_message_completed(message: JsonDict) -> bool:
@@ -219,6 +220,17 @@ def _model_ref_from_info(info: JsonDict) -> str | None:
 
 
 def _observed_identity_or_none(messages: list[JsonDict]) -> tuple[str, str] | None:
+    if any(
+        isinstance((info := message.get("info")), dict) and "type" in info for message in messages
+    ):
+        agent, model = observed_selection(messages)
+        if agent is not None and model is not None:
+            provider = _non_empty_string(model.get("providerID"))
+            model_id = _non_empty_string(model.get("id"))
+            variant = _non_empty_string(model.get("variant"))
+            if provider and model_id:
+                return agent, f"{provider}/{model_id}" + (f"#{variant}" if variant else "")
+        return None
     for message in reversed(messages):
         info = message.get("info")
         if not isinstance(info, dict) or info.get("role") != "user":
@@ -261,6 +273,12 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             follow_redirects=True,
         )
         self._sdk = Opencode(base_url=self._base_url, timeout=timeout, max_retries=0)
+        self._v2_detected: bool | None = None
+
+    def _v2(self) -> SessionAPI | None:
+        if self._v2_detected is None:
+            self._v2_detected = SessionAPI.detect(self._http)
+        return SessionAPI(self._http) if self._v2_detected else None
 
     def __exit__(self, _exc_type: object, _exc: object, _exc_tb: object) -> None:
         self.close()
@@ -276,6 +294,8 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
     ) -> JsonDict:
         """Create a new workflow session."""
         context = context or default_session_context()
+        if (api := self._v2()) is not None:
+            return api.create(title or f"ocm:{datetime.now(tz=UTC).isoformat()}", context.directory)
         extra_query = {"directory": context.directory} if context.directory else None
         created = self._sdk.session.create(
             extra_headers=session_headers(context),
@@ -289,6 +309,8 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
 
     def get_session(self, session_id: str) -> JsonDict:
         """Load a session payload from the server."""
+        if (api := self._v2()) is not None:
+            return api.session(session_id)
         response = self._http.get(f"/session/{session_id}")
         if response.status_code == 404:
             raise SessionLookupError(f"Session not found: {session_id}")
@@ -310,6 +332,9 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
 
     def delete_session(self, session_id: str, *, context: SessionContext | None = None) -> None:
         """Delete a session."""
+        if (api := self._v2()) is not None:
+            api.delete(session_id)
+            return
         context = context or self.session_context(session_id)
         self._sdk.session.delete(
             session_id,
@@ -321,6 +346,8 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         self, session_id: str, *, context: SessionContext | None = None
     ) -> list[JsonDict]:
         """Load the full message transcript for a session."""
+        if (api := self._v2()) is not None:
+            return api.messages(session_id)
         context = context or self.session_context(session_id)
         response = self._http.get(
             f"/session/{session_id}/message",
@@ -375,6 +402,8 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         no_reply: bool = False,
     ) -> PromptResult:
         """Submit a workflow prompt and verify the intended transport semantics."""
+        if (api := self._v2()) is not None:
+            return self._submit_v2(api, session_id, request, no_reply=no_reply, detached=False)
         submission = self._prepare_submission(session_id, request)
         if no_reply:
             return self._queue_prompt(session_id, submission)
@@ -597,6 +626,8 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         """Submit a prompt to start an agent turn without waiting for a text response.
 
         Use wait_until_idle() afterward to block until the full turn is complete."""
+        if (api := self._v2()) is not None:
+            return self._submit_v2(api, session_id, request, no_reply=False, detached=True)
         submission = self._prepare_submission(session_id, request)
         result = self._submit_detached(
             session_id,
@@ -606,6 +637,62 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         )
         self._wait_for_prompt_recording(session_id, submission)
         return result
+
+    def _submit_v2(
+        self,
+        api: SessionAPI,
+        session_id: str,
+        request: SubmissionRequest,
+        *,
+        no_reply: bool,
+        detached: bool,
+    ) -> PromptResult:
+        self._validate_visibility(request.visibility)
+        if request.visibility == "system":
+            raise PromptDeliveryError(
+                "OpenCode v2 does not expose the legacy per-turn system-prompt contract."
+            )
+
+        agent = request.agent
+        model = None
+        if request.model is not None:
+            parsed = parse_model_ref(request.model)
+            assert parsed is not None
+            model_id, _, variant = str(parsed["modelID"]).partition("#")
+            model = {"providerID": parsed["providerID"], "id": model_id}
+            if variant:
+                model["variant"] = variant
+        message_id = api.prompt(
+            session_id, request.prompt, agent=agent, model=model, resume=not no_reply
+        )
+        if no_reply:
+            if not any(entry.get("id") == message_id for entry in api.pending(session_id)):
+                raise PromptDeliveryError(
+                    f"Queued prompt {message_id} was not present in the inbox."
+                )
+            return PromptResult(None, session_id)
+        if detached:
+            return PromptResult(None, session_id)
+        api.wait(session_id)
+        after = api.messages(session_id)
+        prompt_index = next(
+            (
+                index
+                for index, item in enumerate(after)
+                if isinstance((info := item.get("info")), dict)
+                and info.get("id") == message_id
+                and info.get("role") == "user"
+            ),
+            None,
+        )
+        assistant = (
+            latest_assistant_text(after[prompt_index + 1 :]) if prompt_index is not None else None
+        )
+        if assistant is None:
+            raise PromptDeliveryError(
+                f"Session {session_id} did not record the continued prompt and assistant turn."
+            )
+        return PromptResult(assistant, session_id)
 
     def _wait_snapshot(
         self, session_id: str, *, context: SessionContext
@@ -623,6 +710,8 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
 
     def session_status(self, session_id: str) -> str | None:
         """Return the server-reported session state when available."""
+        if (api := self._v2()) is not None:
+            return api.status(session_id)
         response = self._http.get("/session/status")
         response.raise_for_status()
         payload = response.json()

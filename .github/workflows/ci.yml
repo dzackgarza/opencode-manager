@@ -12,3 +12,21 @@ jobs:
     with:
       use_opencode_server: true
     secrets: inherit
+  opencode-232:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - uses: astral-sh/setup-uv@v5
+    - name: Install pinned OpenCode 2.3.2
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        curl --fail --location --retry 3 -o opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v2.3.2/opencode-linux-x64.tar.gz
+        echo '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0  opencode.tar.gz' | sha256sum -c -
+        tar -xzf opencode.tar.gz
+        echo "OPENCODE_232_BIN=$RUNNER_TEMP/opencode" >> "$GITHUB_ENV"
+    - name: Run pinned API regression and unit tests
+      run: uv run --locked --python 3.13 pytest -m 'not live'

@@ -83,3 +83,28 @@ just test
 ```bash
 just test
 ```
+
+### OpenCode 2.3.2 transcript compatibility
+
+The client detects the v2 session API without mutating server state. On 2.3.2
+it reads session and message envelopes at `/api/session/{id}` and
+`/api/session/{id}/message`, follows opaque cursors oldest-first, and retains
+the server's session-event records separately from user/assistant turns.
+Ordinary continued chat uses the selected server-side agent and model and
+verifies a new recorded assistant reply after the admitted prompt. Legacy
+servers and historical export files continue to use their previous format.
+V2 queue-only chat is admitted to the server inbox, rather than projected as
+a historical message before execution. The legacy per-turn `--system`
+submission contract is not available through the 2.3.2 prompt API.
+
+To reproduce the pinned compatibility test locally, use the official
+[2.3.2 release](https://github.com/anomalyco/opencode/releases/tag/v2.3.2):
+
+```bash
+OPENCODE_232_BIN=/absolute/path/to/opencode uv run --locked pytest tests/test_v2_live.py -q
+```
+
+The test starts an isolated, authenticated OpenCode server and a deterministic
+local model provider; it does not use account credentials. It compares the
+complete multi-page history with the server's independent export and exercises
+the production CLI's transcript and continuation commands.

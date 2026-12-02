@@ -42,3 +42,9 @@ _quality-control:
 test: _lint _typecheck _quality-control
 
 check: test
+
+test-commit:
+    @just -f ~/ai-review-ci/justfiles/python.just -d . test-commit
+
+test-push:
+    @just -f ~/ai-review-ci/justfiles/python.just -d . test-push

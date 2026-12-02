@@ -336,6 +336,8 @@ def _build_turns(messages: list[JsonDict]) -> list[JsonDict]:
     for message in messages:
         info = message.get("info")
         role = info.get("role") if isinstance(info, dict) else None
+        if isinstance(info, dict) and "type" in info and role not in {"user", "assistant"}:
+            continue
         if role == "user":
             if current is not None:
                 turns.append(current)
@@ -481,12 +483,23 @@ def render_transcript_json(data: JsonDict) -> JsonDict:
         )
     turns = _build_turns([message for message in messages if isinstance(message, dict)])
     rendered_turns = [_render_turn(turn) for turn in turns]
-    return {
+    result: JsonDict = {
         "directory": str(info.get("directory", "unknown")),
         "sessionID": str(info.get("id", "unknown")),
         "title": str(info.get("title", "unknown")),
         "turns": rendered_turns,
     }
+    events = [
+        event
+        for message in messages
+        if isinstance(message, dict)
+        and isinstance((event := message.get("info")), dict)
+        and "type" in event
+        and event.get("role") not in {"user", "assistant"}
+    ]
+    if events:
+        result["events"] = events
+    return result
 
 
 def _render_markdown_step(lines: list[str], step: JsonDict) -> None:
@@ -549,6 +562,11 @@ def render_transcript_markdown(data: JsonDict, options: RenderOptions | None = N
     for turn in turns:
         if isinstance(turn, dict):
             _render_markdown_turn(lines, turn)
+    events = rendered.get("events")
+    if isinstance(events, list):
+        lines.extend(["## Session events", ""])
+        for event in events:
+            lines.extend(["```json", json.dumps(event, indent=2), "```", ""])
     return "\n".join(lines).rstrip() + "\n"
 
 

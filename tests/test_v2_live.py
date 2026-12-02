@@ -1,0 +1,218 @@
+"""Issue #27: exercise the production CLI against the pinned, real v2 server."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+
+from opencode_manager.client import OpenCodeManagerClient, observed_identity
+from opencode_manager.v2 import object_payload
+
+
+class _EchoProvider(BaseHTTPRequestHandler):
+    """Only the model provider is a fixture; OpenCode owns all session state."""
+
+    def do_POST(self) -> None:
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        last = body["messages"][-1]["content"]
+        assert isinstance(last, str)
+        chunks = [
+            {"delta": {"role": "assistant", "content": f"proof:{last}"}, "finish_reason": None},
+            {"delta": {}, "finish_reason": "stop"},
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for choice in chunks:
+            event = {
+                "id": "chatcmpl-proof",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": body["model"],
+                "choices": [{"index": 0, **choice}],
+            }
+            self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+@pytest.fixture
+def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
+    binary = os.environ.get("OPENCODE_232_BIN")
+    if not binary:
+        pytest.skip("Set OPENCODE_232_BIN to the OpenCode 2.3.2 executable.")
+    binary = str(Path(binary).resolve())
+    assert subprocess.check_output([binary, "--version"], text=True).strip() == "opencode v2.3.2"
+    password = secrets.token_urlsafe(32)
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), _EchoProvider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    try:
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "opencode.json").write_text(
+            json.dumps(
+                {
+                    "providers": {
+                        "proof": {
+                            "package": "@opencode/ai/providers/openai-compatible",
+                            "settings": {
+                                "baseURL": f"http://127.0.0.1:{provider.server_port}/v1",
+                                "apiKey": secrets.token_urlsafe(32),
+                            },
+                            "models": {"echo": {}, "other": {}},
+                        }
+                    },
+                    "model": "proof/other",
+                    "default_agent": "build",
+                    "agents": {"proof-agent": {"mode": "primary", "system": "Echo the prompt."}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = {"PATH": os.environ["PATH"], "OPENCODE_SERVER_PASSWORD": password}
+        for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+            path = tmp_path / key.lower()
+            path.mkdir()
+            env[key] = str(path)
+        url = f"http://127.0.0.1:{port}"
+        with (tmp_path / "server.log").open("w+") as log:
+            proc = subprocess.Popen(
+                [binary, "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+                cwd=workspace,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                monkeypatch.setenv("OPENCODE_BASE_URL", url)
+                monkeypatch.setenv("OPENCODE_SERVER_USERNAME", "opencode")
+                monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", password)
+                monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+                monkeypatch.chdir(workspace)
+                with httpx.Client(base_url=url, auth=("opencode", password), timeout=30) as http:
+                    deadline = time.monotonic() + 30
+                    while time.monotonic() < deadline:
+                        assert proc.poll() is None, (tmp_path / "server.log").read_text()
+                        try:
+                            if http.get("/api/session/active").status_code == 200:
+                                break
+                        except httpx.TransportError:
+                            pass
+                        time.sleep(0.1)
+                    else:
+                        pytest.fail("OpenCode 2.3.2 did not become ready.")
+                    yield http
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+
+def _cli(*args: str) -> str:
+    proc = subprocess.run(
+        [sys.executable, "-m", "opencode_manager.cli", *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:
+    http = v2_runtime
+    directory = str(Path.cwd())
+    response = http.post(
+        "/api/session",
+        json={"title": "Pinned regression", "location": {"directory": directory}},
+    )
+    response.raise_for_status()
+    session_id = response.json()["data"]["id"]
+    path = f"/api/session/{session_id}"
+    try:
+        for old in (f"/session/{session_id}", f"/session/{session_id}/message"):
+            response = http.get(old)
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/html")
+        http.post(f"{path}/agent", json={"agent": "proof-agent"}).raise_for_status()
+        http.post(
+            f"{path}/model", json={"model": {"providerID": "proof", "id": "echo"}}
+        ).raise_for_status()
+        for index in range(26):
+            http.post(f"{path}/prompt", json={"text": f"turn-{index}"}).raise_for_status()
+            http.post(f"/api/experimental/session/{session_id}/wait").raise_for_status()
+        export = http.get(f"/api/experimental/session/{session_id}/export")
+        export.raise_for_status()
+        raw = export.json()["data"]["messages"]
+        assert len(raw) > 50
+        first_page = http.get(f"{path}/message", params={"order": "asc", "limit": 50})
+        first_page.raise_for_status()
+        assert len(first_page.json()["data"]) == 50
+        assert first_page.json()["cursor"]["next"]
+        with OpenCodeManagerClient() as client:
+            session = client.get_session(session_id)
+            assert session["directory"] == directory
+            normalized = client.list_messages(session_id)
+            assert [object_payload(message["info"], "info")["id"] for message in normalized] == [
+                message["id"] for message in raw
+            ]
+            assert observed_identity(normalized) == ("proof-agent", "proof/echo#default")
+        rendered = json.loads(_cli("transcript", session_id, "--json"))
+        assert rendered["directory"] == directory
+        assert [turn["userPrompt"] for turn in rendered["turns"]] == [
+            f"turn-{index}" for index in range(26)
+        ]
+        assert [
+            [message["text"] for message in turn["assistantMessages"]] for turn in rendered["turns"]
+        ] == [[f"proof:turn-{index}"] for index in range(26)]
+        assert [event["id"] for event in rendered["events"]] == [
+            message["id"] for message in raw if message["type"] not in {"user", "assistant"}
+        ]
+        result = json.loads(_cli("chat", session_id, "continued", "--json"))
+        assert result["assistantMessage"] == "proof:continued"
+        export = http.get(f"/api/experimental/session/{session_id}/export")
+        export.raise_for_status()
+        assistants = [
+            message
+            for message in export.json()["data"]["messages"]
+            if message["type"] == "assistant"
+        ]
+        assert len(assistants) == 27
+        assert assistants[-1]["agent"] == "proof-agent"
+        assert assistants[-1]["model"]["id"] == "echo"
+        assert assistants[-1]["model"]["providerID"] == "proof"
+        rendered = json.loads(_cli("transcript", session_id, "--json"))
+        assert len(rendered["turns"]) == 27
+        assert rendered["turns"][-1]["userPrompt"] == "continued"
+        assert rendered["turns"][-1]["assistantMessages"][0]["text"] == "proof:continued"
+        markdown = _cli("transcript", session_id)
+        assert "proof:continued" in markdown
+    finally:
+        http.delete(path).raise_for_status()
