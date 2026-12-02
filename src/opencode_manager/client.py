@@ -373,15 +373,22 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         self,
         session_id: str,
         request: SubmissionRequest,
+        *,
+        mode: SubmissionMode,
     ) -> PreparedSubmission:
         """Validate, resolve context, fetch history, and build the prompt payload."""
         self._validate_visibility(request.visibility)
         context = request.context or self.session_context(session_id)
         messages = self.list_messages(session_id, context=context)
-        payload = self._payload_for_submission(
-            request=request,
-            messages=messages,
-        )
+        if mode is SubmissionMode.DETACHED and not messages:
+            payload = self._prompt_payload(
+                prompt=request.prompt,
+                visibility=request.visibility,
+                agent=request.agent,
+                model=request.model,
+            )
+        else:
+            payload = self._payload_for_submission(request=request, messages=messages)
         return PreparedSubmission(
             request=request,
             context=context,
@@ -402,10 +409,10 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         no_reply: bool = False,
     ) -> PromptResult:
         """Submit a workflow prompt and verify the intended transport semantics."""
+        mode = SubmissionMode.QUEUED if no_reply else SubmissionMode.CONTINUED
         if (api := self._v2()) is not None:
-            mode = SubmissionMode.QUEUED if no_reply else SubmissionMode.CONTINUED
             return self._submit_v2(api, session_id, request, mode=mode)
-        submission = self._prepare_submission(session_id, request)
+        submission = self._prepare_submission(session_id, request, mode=mode)
         if no_reply:
             return self._queue_prompt(session_id, submission)
         return self._continue_prompt(session_id, submission)
@@ -629,7 +636,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         Use wait_until_idle() afterward to block until the full turn is complete."""
         if (api := self._v2()) is not None:
             return self._submit_v2(api, session_id, request, mode=SubmissionMode.DETACHED)
-        submission = self._prepare_submission(session_id, request)
+        submission = self._prepare_submission(session_id, request, mode=SubmissionMode.DETACHED)
         result = self._submit_detached(
             session_id,
             visibility=submission.request.visibility,
