@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -51,13 +52,15 @@ class _EchoProvider(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-@pytest.fixture
-def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
-    binary = os.environ.get("OPENCODE_232_BIN")
+@contextmanager
+def _runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str
+) -> Iterator[httpx.Client]:
+    binary = os.environ.get(binary_env)
     if not binary:
-        pytest.skip("Set OPENCODE_232_BIN to the OpenCode 2.3.2 executable.")
+        pytest.skip(f"Set {binary_env} to the OpenCode {version} executable.")
     binary = str(Path(binary).resolve())
-    assert subprocess.check_output([binary, "--version"], text=True).strip() == "opencode v2.3.2"
+    assert subprocess.check_output([binary, "--version"], text=True).strip() == version
     password = secrets.token_urlsafe(32)
     provider = ThreadingHTTPServer(("127.0.0.1", 0), _EchoProvider)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
@@ -65,30 +68,50 @@ def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[http
     try:
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        (workspace / "opencode.json").write_text(
-            json.dumps(
-                {
-                    "providers": {
-                        "proof": {
-                            "package": "@opencode/ai/providers/openai-compatible",
-                            "settings": {
-                                "baseURL": f"http://127.0.0.1:{provider.server_port}/v1",
-                                "apiKey": secrets.token_urlsafe(32),
-                            },
-                            "models": {"echo": {}, "other": {}},
-                        }
-                    },
-                    "model": "proof/other",
-                    "default_agent": "build",
-                    "agents": {"proof-agent": {"mode": "primary", "system": "Echo the prompt."}},
-                }
-            ),
-            encoding="utf-8",
-        )
+        settings = {
+            "baseURL": f"http://127.0.0.1:{provider.server_port}/v1",
+            "apiKey": secrets.token_urlsafe(32),
+        }
+        if version == "1.18.18":
+            config = {
+                "provider": {
+                    "proof": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "name": "Proof",
+                        "options": settings,
+                        "models": {"echo": {"name": "Echo"}, "other": {"name": "Other"}},
+                    }
+                },
+                "model": "proof/other",
+                "default_agent": "proof-agent",
+                "agent": {
+                    "proof-agent": {
+                        "mode": "primary",
+                        "prompt": "Echo the prompt.",
+                        "model": "proof/echo",
+                    }
+                },
+            }
+        else:
+            config = {
+                "providers": {
+                    "proof": {
+                        "package": "@opencode/ai/providers/openai-compatible",
+                        "settings": settings,
+                        "models": {"echo": {}, "other": {}},
+                    }
+                },
+                "model": "proof/other",
+                "default_agent": "build",
+                "agents": {"proof-agent": {"mode": "primary", "system": "Echo the prompt."}},
+            }
+        (workspace / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = {"PATH": os.environ["PATH"], "OPENCODE_SERVER_PASSWORD": password}
+        env = {"PATH": os.environ["PATH"]}
+        if version != "1.18.18":
+            env["OPENCODE_SERVER_PASSWORD"] = password
         for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
             path = tmp_path / key.lower()
             path.mkdir()
@@ -104,23 +127,32 @@ def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[http
             )
             try:
                 monkeypatch.setenv("OPENCODE_BASE_URL", url)
-                monkeypatch.setenv("OPENCODE_SERVER_USERNAME", "opencode")
-                monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", password)
+                auth = None
+                if version == "1.18.18":
+                    monkeypatch.delenv("OPENCODE_SERVER_USERNAME", raising=False)
+                    monkeypatch.delenv("OPENCODE_SERVER_PASSWORD", raising=False)
+                else:
+                    monkeypatch.setenv("OPENCODE_SERVER_USERNAME", "opencode")
+                    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", password)
+                    auth = ("opencode", password)
                 monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
                 monkeypatch.chdir(workspace)
-                with httpx.Client(base_url=url, auth=("opencode", password), timeout=30) as http:
-                    deadline = time.monotonic() + 30
+                with httpx.Client(base_url=url, auth=auth, timeout=30) as http:
+                    deadline = time.monotonic() + 60
                     last_error = "No successful health response"
                     while time.monotonic() < deadline:
                         assert proc.poll() is None, (tmp_path / "server.log").read_text()
                         try:
-                            if http.get("/api/session/active").status_code == 200:
+                            health_path = (
+                                "/global/health" if version == "1.18.18" else "/api/session/active"
+                            )
+                            if http.get(health_path, timeout=2).status_code == 200:
                                 break
                         except httpx.TransportError as exc:
                             last_error = str(exc)
                         time.sleep(0.1)
                     else:
-                        pytest.fail(f"OpenCode 2.3.2 did not become ready: {last_error}")
+                        pytest.fail(f"OpenCode {version} did not become ready: {last_error}")
                     yield http
             finally:
                 proc.terminate()
@@ -133,6 +165,22 @@ def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[http
         provider.shutdown()
         provider.server_close()
         thread.join()
+
+
+@pytest.fixture
+def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
+    with _runtime(
+        tmp_path, monkeypatch, binary_env="OPENCODE_232_BIN", version="opencode v2.3.2"
+    ) as http:
+        yield http
+
+
+@pytest.fixture
+def legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
+    with _runtime(
+        tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18"
+    ) as http:
+        yield http
 
 
 def _cli(*args: str) -> str:
@@ -217,3 +265,26 @@ def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:
         assert "proof:continued" in markdown
     finally:
         http.delete(path).raise_for_status()
+
+
+def test_legacy_opening_turn_uses_agent_model_without_history(legacy_runtime: httpx.Client) -> None:
+    http = legacy_runtime
+    result = json.loads(_cli("begin-session", "opening", "--agent", "proof-agent", "--json"))
+    session_id = result["sessionID"]
+    try:
+        _cli("wait", session_id)
+        response = http.get(f"/session/{session_id}/message")
+        response.raise_for_status()
+        messages = response.json()
+        assert observed_identity(messages) == ("proof-agent", "proof/echo")
+        rendered = json.loads(_cli("transcript", session_id, "--json"))
+        assert len(rendered["turns"]) == 1
+        assert rendered["turns"][0]["userPrompt"] == "opening"
+        assert rendered["turns"][0]["assistantMessages"][0]["text"] == "proof:opening"
+        continued = json.loads(_cli("chat", session_id, "continued", "--json"))
+        assert continued["assistantMessage"] == "proof:continued"
+        response = http.get(f"/session/{session_id}/message")
+        response.raise_for_status()
+        assert observed_identity(response.json()) == ("proof-agent", "proof/echo")
+    finally:
+        http.delete(f"/session/{session_id}").raise_for_status()

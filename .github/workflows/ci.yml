@@ -68,6 +68,7 @@ jobs:
         curl --fail --location --retry 3 -o opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v1.18.18/opencode-linux-x64.tar.gz
         echo '0cddc222418b8553669905a8980c0cda7088f00da24d83d6ac76b01c9fdb2aaf  opencode.tar.gz' | sha256sum -c -
         tar -xzf opencode.tar.gz
+        echo "OPENCODE_LEGACY_BIN=$RUNNER_TEMP/opencode-legacy/opencode" >> "$GITHUB_ENV"
     - name: Install pinned OpenCode 2.3.2 for coverage
       shell: bash
       run: |
