@@ -62,7 +62,7 @@ opencode-transcript --input tests/fixtures/transcript-multiturn.json
 
 ## Test Runtime
 
-Live proofs are managed by the centralized CI workflow. The repo-local `just test` contract assumes a prepared proof environment instead of creating its own sandbox.
+CI runs the legacy live proofs against a checksum-pinned OpenCode 1.18.18 server and the API regression against a separately pinned OpenCode 2.3.2 server. The repo-local `just test` contract assumes a prepared proof environment instead of creating its own sandbox.
 
 ```bash
 just test
@@ -71,12 +71,12 @@ just test
 `just test` will:
 
 1. lint and typecheck the CLI
-2. run the shared Python QC gate
+2. run the shared Python QC gate from `~/ai-review-ci/justfiles/python.just`
 3. execute live proofs if `OPENCODE_BASE_URL` points at a managed proof server while the repo-root [`opencode.json`](/home/dzack/opencode-plugins/clis/opencode-manager/opencode.json) remains in place for standard project config discovery
 
 ## Testing Surface
 
-- Live orchestration proofs run through the centralized CI proof workflow against a clean OpenCode server.
+- Legacy live orchestration proofs run against the authenticated, isolated 1.18.18 CI server; the 2.3.2 regression uses its own isolated server.
 
 ## Verification
 
