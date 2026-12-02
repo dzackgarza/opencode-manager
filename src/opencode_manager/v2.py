@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import cast
 
 import httpx
@@ -9,6 +10,12 @@ import httpx
 from .errors import PromptDeliveryError, SessionLookupError
 
 JsonDict = dict[str, object]
+
+
+class SubmissionMode(Enum):
+    QUEUED = "queued"
+    DETACHED = "detached"
+    CONTINUED = "continued"
 
 
 def object_payload(value: object, label: str) -> JsonDict:
@@ -47,9 +54,9 @@ def _normalize_part(part: JsonDict) -> JsonDict:
         result["tool"] = part.get("name")
         result["state"] = {
             **state,
-            "output": state.get("content", state.get("error")),
+            "output": state["content"] if "content" in state else state.get("error"),
             "time": {
-                "start": timing.get("ran", timing.get("created"))
+                "start": (timing["ran"] if "ran" in timing else timing.get("created"))
                 if isinstance(timing, dict)
                 else None,
                 "end": timing.get("completed") if isinstance(timing, dict) else None,
@@ -107,7 +114,8 @@ class SessionAPI:
         if response.status_code == 404:
             return False
         response.raise_for_status()
-        if response.headers.get("content-type", "").startswith("text/html"):
+        content_type = response.headers.get("content-type")
+        if content_type is not None and content_type.startswith("text/html"):
             return False
         data_object(response)
         legacy = http.get("/session", headers={"Accept": "application/json"})
@@ -175,14 +183,18 @@ class SessionAPI:
         *,
         agent: str | None,
         model: JsonDict | None,
-        resume: bool,
+        mode: SubmissionMode,
     ) -> str:
         path = f"/api/session/{session_id}"
         if agent is not None:
             self.http.post(f"{path}/agent", json={"agent": agent}).raise_for_status()
         if model is not None:
             self.http.post(f"{path}/model", json={"model": model}).raise_for_status()
-        data = data_object(self.http.post(f"{path}/prompt", json={"text": text, "resume": resume}))
+        data = data_object(
+            self.http.post(
+                f"{path}/prompt", json={"text": text, "resume": mode is not SubmissionMode.QUEUED}
+            )
+        )
         message_id = data.get("id")
         if not isinstance(message_id, str):
             raise PromptDeliveryError("Server admitted a prompt without a message id.")

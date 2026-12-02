@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
 from opencode_manager.client import OpenCodeManagerClient, SubmissionRequest, observed_identity
 from opencode_manager.errors import PromptDeliveryError, SessionLookupError
-from opencode_manager.v2 import SessionAPI, normalize_message, object_payload
+from opencode_manager.v2 import SessionAPI, SubmissionMode, normalize_message, object_payload
 
 
 def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() -> None:
@@ -38,6 +40,7 @@ def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() 
 
 def test_detection_prefers_legacy_on_transitional_server() -> None:
     """OpenCode 1.18.18 exposes both read endpoints, but not the v2 prompt contract."""
+
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/session/active":
             return httpx.Response(200, json={"data": {}})
@@ -144,10 +147,10 @@ def test_selection_events_after_an_assistant_are_not_ignored() -> None:
     assert observed_identity(messages) == ("new", "q/new#high")
 
 
-@pytest.mark.parametrize("own_reply", [True, False])
-def test_v2_submission_does_not_claim_a_later_turn(own_reply: bool) -> None:
+@pytest.mark.parametrize("expected_reply", ["own reply", None])
+def test_v2_submission_does_not_claim_a_later_turn(expected_reply: str | None) -> None:
     records: list[dict[str, object]] = [{"id": "msg_own", "type": "user", "text": "first"}]
-    if own_reply:
+    if expected_reply is not None:
         records.extend(
             [
                 {"id": "msg_event", "type": "agent-switched", "agent": "new"},
@@ -189,8 +192,76 @@ def test_v2_submission_does_not_claim_a_later_turn(own_reply: bool) -> None:
         client._http.close()
         client._http = httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond))
         request = SubmissionRequest(prompt="first", visibility="chat")
-        if own_reply:
-            assert client.submit_prompt("ses_test", request).assistant_message == "own reply"
+        if expected_reply is not None:
+            assert client.submit_prompt("ses_test", request).assistant_message == expected_reply
         else:
             with pytest.raises(PromptDeliveryError, match="did not record"):
                 client.submit_prompt("ses_test", request)
+
+
+@pytest.mark.parametrize("model", ["proof/#high", "proof/echo#"])
+def test_v2_rejects_empty_model_id_before_prompt(model: str) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/session/active":
+            return httpx.Response(200, json={"data": {}})
+        if request.url.path == "/session":
+            return httpx.Response(
+                200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
+            )
+        pytest.fail(f"Malformed model reached the server: {request.method} {request.url.path}")
+
+    with OpenCodeManagerClient() as client:
+        client._http.close()
+        client._http = httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond))
+        request = SubmissionRequest(prompt="first", visibility="chat", model=model)
+        with pytest.raises(PromptDeliveryError, match="model"):
+            client.submit_prompt("ses_test", request)
+
+
+@pytest.mark.parametrize("mode", [SubmissionMode.QUEUED, SubmissionMode.DETACHED])
+def test_v2_nonblocking_submission_preserves_wire_contract(mode: SubmissionMode) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == "/api/session/active":
+            return httpx.Response(200, json={"data": {}})
+        if path == "/session":
+            return httpx.Response(
+                200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
+            )
+        if path == "/api/session/ses_test/model":
+            assert json.loads(request.content) == {
+                "model": {"providerID": "proof", "id": "echo", "variant": "high"}
+            }
+            return httpx.Response(200)
+        if path == "/api/session/ses_test/prompt":
+            assert json.loads(request.content) == {
+                "text": "first",
+                "resume": mode is SubmissionMode.DETACHED,
+            }
+            return httpx.Response(200, json={"data": {"id": "msg_own"}})
+        if path == "/api/session/ses_test/inbox" and mode is SubmissionMode.QUEUED:
+            return httpx.Response(200, json={"data": [{"id": "msg_own"}]})
+        pytest.fail(f"Unexpected request: {request.method} {path}")
+
+    with OpenCodeManagerClient() as client:
+        client._http.close()
+        client._http = httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond))
+        request = SubmissionRequest(prompt="first", visibility="chat", model="proof/echo#high")
+        if mode is SubmissionMode.QUEUED:
+            result = client.submit_prompt("ses_test", request, no_reply=True)
+        else:
+            result = client.submit_prompt_no_wait("ses_test", request)
+    assert result.session_id == "ses_test"
+    assert result.assistant_message is None
+    expected = [
+        ("GET", "/api/session/active"),
+        ("GET", "/session"),
+        ("POST", "/api/session/ses_test/model"),
+        ("POST", "/api/session/ses_test/prompt"),
+    ]
+    if mode is SubmissionMode.QUEUED:
+        expected.append(("GET", "/api/session/ses_test/inbox"))
+    assert calls == expected

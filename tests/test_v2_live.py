@@ -110,16 +110,17 @@ def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[http
                 monkeypatch.chdir(workspace)
                 with httpx.Client(base_url=url, auth=("opencode", password), timeout=30) as http:
                     deadline = time.monotonic() + 30
+                    last_error = "No successful health response"
                     while time.monotonic() < deadline:
                         assert proc.poll() is None, (tmp_path / "server.log").read_text()
                         try:
                             if http.get("/api/session/active").status_code == 200:
                                 break
-                        except httpx.TransportError:
-                            pass
+                        except httpx.TransportError as exc:
+                            last_error = str(exc)
                         time.sleep(0.1)
                     else:
-                        pytest.fail("OpenCode 2.3.2 did not become ready.")
+                        pytest.fail(f"OpenCode 2.3.2 did not become ready: {last_error}")
                     yield http
             finally:
                 proc.terminate()

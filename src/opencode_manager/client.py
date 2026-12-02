@@ -16,7 +16,7 @@ from opencode_ai import Opencode
 
 from .config import SessionContext, auth_headers, base_url, default_session_context, session_headers
 from .errors import PromptDeliveryError, SessionLookupError, WaitTimeoutError
-from .v2 import SessionAPI, observed_selection
+from .v2 import SessionAPI, SubmissionMode, observed_selection
 
 LOG = logging.getLogger(__name__)
 
@@ -403,7 +403,8 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
     ) -> PromptResult:
         """Submit a workflow prompt and verify the intended transport semantics."""
         if (api := self._v2()) is not None:
-            return self._submit_v2(api, session_id, request, no_reply=no_reply, detached=False)
+            mode = SubmissionMode.QUEUED if no_reply else SubmissionMode.CONTINUED
+            return self._submit_v2(api, session_id, request, mode=mode)
         submission = self._prepare_submission(session_id, request)
         if no_reply:
             return self._queue_prompt(session_id, submission)
@@ -627,7 +628,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
 
         Use wait_until_idle() afterward to block until the full turn is complete."""
         if (api := self._v2()) is not None:
-            return self._submit_v2(api, session_id, request, no_reply=False, detached=True)
+            return self._submit_v2(api, session_id, request, mode=SubmissionMode.DETACHED)
         submission = self._prepare_submission(session_id, request)
         result = self._submit_detached(
             session_id,
@@ -638,61 +639,65 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         self._wait_for_prompt_recording(session_id, submission)
         return result
 
+    @staticmethod
+    def _v2_model(model: str | None) -> JsonDict | None:
+        parsed = parse_model_ref(model)
+        if parsed is None:
+            return None
+        model_id, separator, variant = str(parsed["modelID"]).partition("#")
+        if not model_id or (separator and not variant):
+            raise PromptDeliveryError(
+                "OpenCode v2 model must use provider/model or provider/model#variant format."
+            )
+        result = {"providerID": parsed["providerID"], "id": model_id}
+        if variant:
+            result["variant"] = variant
+        return result
+
+    @staticmethod
+    def _v2_reply(messages: list[JsonDict], message_id: str) -> str | None:
+        turn: list[JsonDict] = []
+        admitted = False
+        for message in messages:
+            info = message.get("info")
+            if isinstance(info, dict) and info.get("role") == "user":
+                if admitted:
+                    break
+                admitted = info.get("id") == message_id
+            elif admitted:
+                turn.append(message)
+        return latest_assistant_text(turn)
+
     def _submit_v2(
         self,
         api: SessionAPI,
         session_id: str,
         request: SubmissionRequest,
         *,
-        no_reply: bool,
-        detached: bool,
+        mode: SubmissionMode,
     ) -> PromptResult:
         self._validate_visibility(request.visibility)
         if request.visibility == "system":
             raise PromptDeliveryError(
                 "OpenCode v2 does not expose the legacy per-turn system-prompt contract."
             )
-
-        agent = request.agent
-        model = None
-        if request.model is not None:
-            parsed = parse_model_ref(request.model)
-            assert parsed is not None
-            model_id, _, variant = str(parsed["modelID"]).partition("#")
-            model = {"providerID": parsed["providerID"], "id": model_id}
-            if variant:
-                model["variant"] = variant
         message_id = api.prompt(
-            session_id, request.prompt, agent=agent, model=model, resume=not no_reply
+            session_id,
+            request.prompt,
+            agent=request.agent,
+            model=self._v2_model(request.model),
+            mode=mode,
         )
-        if no_reply:
+        if mode is SubmissionMode.QUEUED:
             if not any(entry.get("id") == message_id for entry in api.pending(session_id)):
                 raise PromptDeliveryError(
                     f"Queued prompt {message_id} was not present in the inbox."
                 )
             return PromptResult(None, session_id)
-        if detached:
+        if mode is SubmissionMode.DETACHED:
             return PromptResult(None, session_id)
         api.wait(session_id)
-        after = api.messages(session_id)
-        prompt_index = next(
-            (
-                index
-                for index, item in enumerate(after)
-                if isinstance((info := item.get("info")), dict)
-                and info.get("id") == message_id
-                and info.get("role") == "user"
-            ),
-            None,
-        )
-        turn: list[JsonDict] = []
-        if prompt_index is not None:
-            for message in after[prompt_index + 1 :]:
-                info = message.get("info")
-                if isinstance(info, dict) and info.get("role") == "user":
-                    break
-                turn.append(message)
-        assistant = latest_assistant_text(turn)
+        assistant = self._v2_reply(api.messages(session_id), message_id)
         if assistant is None:
             raise PromptDeliveryError(
                 f"Session {session_id} did not record the continued prompt and assistant turn."
