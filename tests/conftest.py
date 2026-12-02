@@ -113,13 +113,11 @@ def ensure_live_server_for_live_tests(request: pytest.FixtureRequest) -> None:
         return
     response = httpx.get(f"{DEFAULT_BASE_URL}/app", timeout=5.0)
     assert response.status_code == 200, (
-        f"expected live OpenCode server at {DEFAULT_BASE_URL}; run this suite through the "
-        "managed CI proof workflow or export OPENCODE_BASE_URL before invoking pytest directly"
+        f"expected live OpenCode server at {DEFAULT_BASE_URL}; run this suite through the managed CI proof workflow or export OPENCODE_BASE_URL before invoking pytest directly"
     )
     project_config = ROOT / "opencode.json"
     assert project_config.is_file(), (
-        f"expected repo-local OpenCode config at {project_config}; "
-        "run the live suite from the repository root so standard project config discovery applies"
+        f"expected repo-local OpenCode config at {project_config}; run the live suite from the repository root so standard project config discovery applies"
     )
 
 

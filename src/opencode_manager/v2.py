@@ -56,9 +56,7 @@ def _normalize_part(part: JsonDict) -> JsonDict:
             **state,
             "output": state["content"] if "content" in state else state.get("error"),
             "time": {
-                "start": (timing["ran"] if "ran" in timing else timing.get("created"))
-                if isinstance(timing, dict)
-                else None,
+                "start": (timing["ran"] if "ran" in timing else timing.get("created")) if isinstance(timing, dict) else None,
                 "end": timing.get("completed") if isinstance(timing, dict) else None,
             },
         }
@@ -160,9 +158,7 @@ class SessionAPI:
             records = page.get("data")
             if not isinstance(records, list):
                 raise PromptDeliveryError("Session message response has no data array.")
-            messages.extend(
-                normalize_message(object_payload(record, "Session message")) for record in records
-            )
+            messages.extend(normalize_message(object_payload(record, "Session message")) for record in records)
             cursor = object_payload(page.get("cursor"), "Session message cursor").get("next")
             if cursor is None:
                 return messages
@@ -190,11 +186,7 @@ class SessionAPI:
             self.http.post(f"{path}/agent", json={"agent": agent}).raise_for_status()
         if model is not None:
             self.http.post(f"{path}/model", json={"model": model}).raise_for_status()
-        data = data_object(
-            self.http.post(
-                f"{path}/prompt", json={"text": text, "resume": mode is not SubmissionMode.QUEUED}
-            )
-        )
+        data = data_object(self.http.post(f"{path}/prompt", json={"text": text, "resume": mode is not SubmissionMode.QUEUED}))
         message_id = data.get("id")
         if not isinstance(message_id, str):
             raise PromptDeliveryError("Server admitted a prompt without a message id.")

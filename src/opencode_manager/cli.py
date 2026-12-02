@@ -40,10 +40,7 @@ from .transcript import RenderOptions, render_transcript_json, render_transcript
 
 app = App(
     name="ocm",
-    help=(
-        "Proof-first workflow CLI for managing real OpenCode sessions and proving "
-        "continued-session behavior from live state."
-    ),
+    help=("Proof-first workflow CLI for managing real OpenCode sessions and proving continued-session behavior from live state."),
 )
 
 
@@ -113,9 +110,7 @@ def _project_default_agent(start: Path | None = None) -> str | None:
     try:
         payload = json_lib.loads(project_config.read_text(encoding="utf-8"))
     except (OSError, json_lib.JSONDecodeError) as exc:
-        raise OpxError(
-            f"Failed to parse project OpenCode config at {project_config}: {exc}"
-        ) from exc
+        raise OpxError(f"Failed to parse project OpenCode config at {project_config}: {exc}") from exc
     if not isinstance(payload, dict):
         return None
     default_agent = payload.get("default_agent")
@@ -125,9 +120,7 @@ def _project_default_agent(start: Path | None = None) -> str | None:
     return value or None
 
 
-def _doctor_checks(
-    resolved_base_url: str, config_origin: str, config_path: Path, proof_workspace: Path
-) -> list[DoctorCheck]:
+def _doctor_checks(resolved_base_url: str, config_origin: str, config_path: Path, proof_workspace: Path) -> list[DoctorCheck]:
     config_label = {
         "project": "project",
         "custom": "custom override",
@@ -143,9 +136,7 @@ def _doctor_checks(
             name="config_path",
             ok=config_path.is_file(),
             detail=(
-                f"Resolved {config_label} OpenCode config at {config_path}."
-                if config_path.is_file()
-                else f"Resolved {config_label} OpenCode config is missing: {config_path}."
+                f"Resolved {config_label} OpenCode config at {config_path}." if config_path.is_file() else f"Resolved {config_label} OpenCode config is missing: {config_path}."
             ),
         ),
         DoctorCheck(
@@ -278,9 +269,7 @@ def one_shot(
                 sys.stdout.write(_render_live_transcript(client, session_id, as_json=False))
                 return
             if not result.assistant_message:
-                raise OpxError(
-                    f"No assistant reply was recorded for one-shot session {session_id}."
-                )
+                raise OpxError(f"No assistant reply was recorded for one-shot session {session_id}.")
             _write_stdout_line(result.assistant_message)
         finally:
             client.delete_session(session_id, context=context)
@@ -295,9 +284,7 @@ def begin_session(
     json: bool = False,
 ) -> None:
     """Create a session and submit the opening prompt. Use `ocm wait` to block until idle."""
-    command = BeginSessionCommand.model_validate(
-        {"prompt": prompt, "agent": agent, "model": model, "json_output": json}
-    )
+    command = BeginSessionCommand.model_validate({"prompt": prompt, "agent": agent, "model": model, "json_output": json})
     with OpenCodeManagerClient() as client:
         session = client.create_session(title=f"ocm:session:{datetime.now(tz=UTC).isoformat()}")
         session_id = str(session["id"])
@@ -376,16 +363,9 @@ def chat(
     *,
     system: Annotated[
         bool,
-        Parameter(
-            help=(
-                "Record an agent-only system message in the transcript. "
-                "It affects the agent state but is not shown as a user-visible prompt."
-            )
-        ),
+        Parameter(help=("Record an agent-only system message in the transcript. It affects the agent state but is not shown as a user-visible prompt.")),
     ] = False,
-    no_reply: Annotated[
-        bool, Parameter(help="Queue the prompt without resuming the agent turn.")
-    ] = False,
+    no_reply: Annotated[bool, Parameter(help="Queue the prompt without resuming the agent turn.")] = False,
     json: bool = False,
 ) -> None:
     """Continue a session with a user-visible prompt or an agent-only system prompt."""
@@ -401,9 +381,7 @@ def chat(
 @app.command
 def wait(session_id: str, *, json: bool = False, timeout_sec: float = 180.0) -> None:
     """Wait until the session becomes idle and return the latest assistant reply when present."""
-    command = WaitCommand.model_validate(
-        {"session_id": session_id, "json_output": json, "timeout_sec": timeout_sec}
-    )
+    command = WaitCommand.model_validate({"session_id": session_id, "json_output": json, "timeout_sec": timeout_sec})
     with OpenCodeManagerClient() as client:
         messages = client.list_messages(command.session_id)
         initial_assistant_count = len(assistant_texts(messages))
@@ -473,9 +451,7 @@ def final(
     render_transcript: Annotated[bool, Parameter(name="--transcript")] = False,
 ) -> None:
     """Continue one final turn, print the result, and delete the session."""
-    command = FinalCommand.model_validate(
-        {"session_id": session_id, "prompt": prompt, "transcript": render_transcript}
-    )
+    command = FinalCommand.model_validate({"session_id": session_id, "prompt": prompt, "transcript": render_transcript})
     with OpenCodeManagerClient() as client:
         context = client.session_context(command.session_id)
         try:
@@ -493,9 +469,7 @@ def final(
             messages = client.list_messages(command.session_id, context=context)
             assistant_message = assistant_texts(messages)
             if not assistant_message:
-                raise OpxError(
-                    f"No assistant reply was recorded before deleting session {command.session_id}."
-                )
+                raise OpxError(f"No assistant reply was recorded before deleting session {command.session_id}.")
             _write_stdout_line(assistant_message[-1])
         finally:
             client.delete_session(command.session_id, context=context)

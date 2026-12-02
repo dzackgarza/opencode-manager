@@ -53,9 +53,7 @@ class _EchoProvider(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _runtime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str
-) -> Iterator[httpx.Client]:
+def _runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str) -> Iterator[httpx.Client]:
     binary = os.environ.get(binary_env)
     if not binary:
         pytest.skip(f"Set {binary_env} to the OpenCode {version} executable.")
@@ -143,9 +141,7 @@ def _runtime(
                     while time.monotonic() < deadline:
                         assert proc.poll() is None, (tmp_path / "server.log").read_text()
                         try:
-                            health_path = (
-                                "/global/health" if version == "1.18.18" else "/api/session/active"
-                            )
+                            health_path = "/global/health" if version == "1.18.18" else "/api/session/active"
                             if http.get(health_path, timeout=2).status_code == 200:
                                 break
                         except httpx.TransportError as exc:
@@ -169,17 +165,13 @@ def _runtime(
 
 @pytest.fixture
 def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
-    with _runtime(
-        tmp_path, monkeypatch, binary_env="OPENCODE_232_BIN", version="opencode v2.3.2"
-    ) as http:
+    with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_232_BIN", version="opencode v2.3.2") as http:
         yield http
 
 
 @pytest.fixture
 def legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
-    with _runtime(
-        tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18"
-    ) as http:
+    with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18") as http:
         yield http
 
 
@@ -211,9 +203,7 @@ def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("text/html")
         http.post(f"{path}/agent", json={"agent": "proof-agent"}).raise_for_status()
-        http.post(
-            f"{path}/model", json={"model": {"providerID": "proof", "id": "echo"}}
-        ).raise_for_status()
+        http.post(f"{path}/model", json={"model": {"providerID": "proof", "id": "echo"}}).raise_for_status()
         for index in range(26):
             http.post(f"{path}/prompt", json={"text": f"turn-{index}"}).raise_for_status()
             http.post(f"/api/experimental/session/{session_id}/wait").raise_for_status()
@@ -229,30 +219,18 @@ def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:
             session = client.get_session(session_id)
             assert session["directory"] == directory
             normalized = client.list_messages(session_id)
-            assert [object_payload(message["info"], "info")["id"] for message in normalized] == [
-                message["id"] for message in raw
-            ]
+            assert [object_payload(message["info"], "info")["id"] for message in normalized] == [message["id"] for message in raw]
             assert observed_identity(normalized) == ("proof-agent", "proof/echo#default")
         rendered = json.loads(_cli("transcript", session_id, "--json"))
         assert rendered["directory"] == directory
-        assert [turn["userPrompt"] for turn in rendered["turns"]] == [
-            f"turn-{index}" for index in range(26)
-        ]
-        assert [
-            [message["text"] for message in turn["assistantMessages"]] for turn in rendered["turns"]
-        ] == [[f"proof:turn-{index}"] for index in range(26)]
-        assert [event["id"] for event in rendered["events"]] == [
-            message["id"] for message in raw if message["type"] not in {"user", "assistant"}
-        ]
+        assert [turn["userPrompt"] for turn in rendered["turns"]] == [f"turn-{index}" for index in range(26)]
+        assert [[message["text"] for message in turn["assistantMessages"]] for turn in rendered["turns"]] == [[f"proof:turn-{index}"] for index in range(26)]
+        assert [event["id"] for event in rendered["events"]] == [message["id"] for message in raw if message["type"] not in {"user", "assistant"}]
         result = json.loads(_cli("chat", session_id, "continued", "--json"))
         assert result["assistantMessage"] == "proof:continued"
         export = http.get(f"/api/experimental/session/{session_id}/export")
         export.raise_for_status()
-        assistants = [
-            message
-            for message in export.json()["data"]["messages"]
-            if message["type"] == "assistant"
-        ]
+        assistants = [message for message in export.json()["data"]["messages"] if message["type"] == "assistant"]
         assert len(assistants) == 27
         assert assistants[-1]["agent"] == "proof-agent"
         assert assistants[-1]["model"]["id"] == "echo"

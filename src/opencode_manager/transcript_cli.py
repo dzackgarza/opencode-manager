@@ -55,11 +55,7 @@ def render(
             raise OpxError("Input path must be provided when session ID is missing.")
         exported = load_transcript_export(command.input_path)
 
-    content = (
-        json_lib.dumps(render_transcript_json(exported), indent=2)
-        if command.json_output
-        else render_transcript_markdown(exported)
-    )
+    content = json_lib.dumps(render_transcript_json(exported), indent=2) if command.json_output else render_transcript_markdown(exported)
 
     if command.tee_temp:
         suffix = ".json" if content.lstrip().startswith("{") else ".md"

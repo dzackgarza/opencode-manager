@@ -133,9 +133,7 @@ def latest_assistant_text(messages: list[JsonDict]) -> str | None:
     return texts[-1] if texts else None
 
 
-def latest_assistant_text_since(
-    messages: list[JsonDict], initial_assistant_count: int
-) -> str | None:
+def latest_assistant_text_since(messages: list[JsonDict], initial_assistant_count: int) -> str | None:
     """Return the latest assistant text recorded after the given starting point."""
     new_texts = assistant_texts(messages)[initial_assistant_count:]
     return new_texts[-1] if new_texts else None
@@ -220,9 +218,7 @@ def _model_ref_from_info(info: JsonDict) -> str | None:
 
 
 def _observed_identity_or_none(messages: list[JsonDict]) -> tuple[str, str] | None:
-    if any(
-        isinstance((info := message.get("info")), dict) and "type" in info for message in messages
-    ):
+    if any(isinstance((info := message.get("info")), dict) and "type" in info for message in messages):
         agent, model = observed_selection(messages)
         if agent is not None and model is not None:
             provider = _non_empty_string(model.get("providerID"))
@@ -342,9 +338,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             extra_query={"directory": context.directory} if context.directory else None,
         )
 
-    def list_messages(
-        self, session_id: str, *, context: SessionContext | None = None
-    ) -> list[JsonDict]:
+    def list_messages(self, session_id: str, *, context: SessionContext | None = None) -> list[JsonDict]:
         """Load the full message transcript for a session."""
         if (api := self._v2()) is not None:
             return api.messages(session_id)
@@ -358,9 +352,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, list):
-            raise PromptDeliveryError(
-                f"Message payload for {session_id} was not a JSON array: {type(payload).__name__}"
-            )
+            raise PromptDeliveryError(f"Message payload for {session_id} was not a JSON array: {type(payload).__name__}")
         return [item for item in payload if isinstance(item, dict)]
 
     def transcript_export(self, session_id: str) -> JsonDict:
@@ -434,9 +426,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         latest_updated_at: int | float | None = None
 
         while time.monotonic() < deadline:
-            latest_updated_at, messages, signature, session_state = self._wait_snapshot(
-                session_id, context=context
-            )
+            latest_updated_at, messages, signature, session_state = self._wait_snapshot(session_id, context=context)
             if signature != previous_signature:
                 previous_signature = signature
                 stable_since = time.monotonic()
@@ -456,9 +446,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
                 )
             time.sleep(0.5)
 
-        raise WaitTimeoutError(
-            f"Timed out waiting for session {session_id} to become idle after {timeout_sec:.0f}s."
-        )
+        raise WaitTimeoutError(f"Timed out waiting for session {session_id} to become idle after {timeout_sec:.0f}s.")
 
     def _wait_for_prompt_recording(
         self,
@@ -484,10 +472,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             ):
                 return
             time.sleep(0.2)
-        raise PromptDeliveryError(
-            f"Queue-only {submission.request.visibility} prompt for {session_id} was not recorded "
-            f"in session state within {timeout_sec:.0f}s."
-        )
+        raise PromptDeliveryError(f"Queue-only {submission.request.visibility} prompt for {session_id} was not recorded in session state within {timeout_sec:.0f}s.")
 
     def _payload_for_submission(
         self,
@@ -598,10 +583,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             submission.initial_assistant_count,
         )
         if assistant_message is None:
-            raise PromptDeliveryError(
-                f"Session {session_id} accepted a continued {visibility} prompt "
-                "but never produced a new assistant turn."
-            )
+            raise PromptDeliveryError(f"Session {session_id} accepted a continued {visibility} prompt but never produced a new assistant turn.")
         return PromptResult(assistant_message=assistant_message, session_id=session_id)
 
     def _submit_detached(
@@ -653,9 +635,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             return None
         model_id, separator, variant = str(parsed["modelID"]).partition("#")
         if not model_id or (separator and not variant):
-            raise PromptDeliveryError(
-                "OpenCode v2 model must use provider/model or provider/model#variant format."
-            )
+            raise PromptDeliveryError("OpenCode v2 model must use provider/model or provider/model#variant format.")
         result = {"providerID": parsed["providerID"], "id": model_id}
         if variant:
             result["variant"] = variant
@@ -685,9 +665,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
     ) -> PromptResult:
         self._validate_visibility(request.visibility)
         if request.visibility == "system":
-            raise PromptDeliveryError(
-                "OpenCode v2 does not expose the legacy per-turn system-prompt contract."
-            )
+            raise PromptDeliveryError("OpenCode v2 does not expose the legacy per-turn system-prompt contract.")
         message_id = api.prompt(
             session_id,
             request.prompt,
@@ -697,23 +675,17 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         )
         if mode is SubmissionMode.QUEUED:
             if not any(entry.get("id") == message_id for entry in api.pending(session_id)):
-                raise PromptDeliveryError(
-                    f"Queued prompt {message_id} was not present in the inbox."
-                )
+                raise PromptDeliveryError(f"Queued prompt {message_id} was not present in the inbox.")
             return PromptResult(None, session_id)
         if mode is SubmissionMode.DETACHED:
             return PromptResult(None, session_id)
         api.wait(session_id)
         assistant = self._v2_reply(api.messages(session_id), message_id)
         if assistant is None:
-            raise PromptDeliveryError(
-                f"Session {session_id} did not record the continued prompt and assistant turn."
-            )
+            raise PromptDeliveryError(f"Session {session_id} did not record the continued prompt and assistant turn.")
         return PromptResult(assistant, session_id)
 
-    def _wait_snapshot(
-        self, session_id: str, *, context: SessionContext
-    ) -> tuple[int | float | None, list[JsonDict], tuple[object, ...], str | None]:
+    def _wait_snapshot(self, session_id: str, *, context: SessionContext) -> tuple[int | float | None, list[JsonDict], tuple[object, ...], str | None]:
         session = self.get_session(session_id)
         updated_at = self._session_updated_at(session)
         messages = self.list_messages(session_id, context=context)
@@ -786,12 +758,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             return False
         if not OpenCodeManagerClient._assistant_turn_in_progress(messages, wait):
             return False
-        return (
-            stable_for >= wait.quiet_period_sec
-            and assistant_message is not None
-            and latest_message_role(messages) == "assistant"
-            and not has_pending_prompt(messages)
-        )
+        return stable_for >= wait.quiet_period_sec and assistant_message is not None and latest_message_role(messages) == "assistant" and not has_pending_prompt(messages)
 
     @staticmethod
     def _idle_wait_ready(

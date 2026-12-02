@@ -34,7 +34,7 @@ pythonpath = ["src"]
 markers = ["live: requires the managed OpenCode proof server"]
 
 [tool.ruff]
-line-length = 100
+line-length = 176
 target-version = "py312"
 extend-exclude = ["vulture_whitelist.py"]
 

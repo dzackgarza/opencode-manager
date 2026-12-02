@@ -20,19 +20,13 @@ def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() 
             base_url="http://test",
             transport=httpx.MockTransport(
                 lambda request, response=response: (
-                    response
-                    if request.url.path == "/api/session/active"
-                    else httpx.Response(
-                        200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
-                    )
+                    response if request.url.path == "/api/session/active" else httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"})
                 )
             ),
         ) as http:
             assert SessionAPI.detect(http) is expected
     with (
-        httpx.Client(
-            base_url="http://test", transport=httpx.MockTransport(lambda _: httpx.Response(401))
-        ) as http,
+        httpx.Client(base_url="http://test", transport=httpx.MockTransport(lambda _: httpx.Response(401))) as http,
         pytest.raises(httpx.HTTPStatusError),
     ):
         SessionAPI.detect(http)
@@ -116,9 +110,7 @@ def test_repeated_cursor_is_rejected() -> None:
 
 def test_unknown_v2_session_is_not_a_legacy_fallback() -> None:
     with (
-        httpx.Client(
-            base_url="http://test", transport=httpx.MockTransport(lambda _: httpx.Response(404))
-        ) as http,
+        httpx.Client(base_url="http://test", transport=httpx.MockTransport(lambda _: httpx.Response(404))) as http,
         pytest.raises(SessionLookupError),
     ):
         SessionAPI(http).session("ses_missing")
@@ -177,9 +169,7 @@ def test_v2_submission_does_not_claim_a_later_turn(expected_reply: str | None) -
         if path == "/api/session/active":
             return httpx.Response(200, json={"data": {}})
         if path == "/session":
-            return httpx.Response(
-                200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
-            )
+            return httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"})
         if path == "/api/session/ses_test/prompt":
             return httpx.Response(200, json={"data": {"id": "msg_own"}})
         if path == "/api/experimental/session/ses_test/wait":
@@ -205,9 +195,7 @@ def test_v2_rejects_empty_model_id_before_prompt(model: str) -> None:
         if request.url.path == "/api/session/active":
             return httpx.Response(200, json={"data": {}})
         if request.url.path == "/session":
-            return httpx.Response(
-                200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
-            )
+            return httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"})
         pytest.fail(f"Malformed model reached the server: {request.method} {request.url.path}")
 
     with OpenCodeManagerClient() as client:
@@ -228,13 +216,9 @@ def test_v2_nonblocking_submission_preserves_wire_contract(mode: SubmissionMode)
         if path == "/api/session/active":
             return httpx.Response(200, json={"data": {}})
         if path == "/session":
-            return httpx.Response(
-                200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
-            )
+            return httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"})
         if path == "/api/session/ses_test/model":
-            assert json.loads(request.content) == {
-                "model": {"providerID": "proof", "id": "echo", "variant": "high"}
-            }
+            assert json.loads(request.content) == {"model": {"providerID": "proof", "id": "echo", "variant": "high"}}
             return httpx.Response(200)
         if path == "/api/session/ses_test/prompt":
             assert json.loads(request.content) == {
