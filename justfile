@@ -38,7 +38,7 @@ _typecheck:
 _quality-control:
     #!/usr/bin/env bash
     set -euo pipefail
-    exec direnv exec "{{repo_root}}" \
+    exec direnv exec "{{repo_root}}" env QC_ENFORCEMENT=all \
         just --justfile "{{python_qc_justfile}}" --working-directory "{{repo_root}}" test-ci
 
 [private]
