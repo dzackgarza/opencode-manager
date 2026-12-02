@@ -266,3 +266,33 @@ def test_legacy_opening_turn_uses_agent_model_without_history(legacy_runtime: ht
         assert observed_identity(response.json()) == ("proof-agent", "proof/echo")
     finally:
         http.delete(f"/session/{session_id}").raise_for_status()
+
+
+def test_legacy_busy_state_matches_server(legacy_runtime: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    respond = _EchoProvider.do_POST
+
+    def hold_response(provider: _EchoProvider) -> None:
+        entered.set()
+        assert release.wait(30)
+        respond(provider)
+
+    monkeypatch.setattr(_EchoProvider, "do_POST", hold_response)
+    http = legacy_runtime
+    response = http.post("/session", json={"title": "Busy state proof"})
+    response.raise_for_status()
+    session_id = response.json()["id"]
+    try:
+        http.post(
+            f"/session/{session_id}/prompt_async",
+            json={"agent": "proof-agent", "model": {"providerID": "proof", "modelID": "echo"}, "parts": [{"type": "text", "text": "status proof"}]},
+        ).raise_for_status()
+        assert entered.wait(25)
+        response = http.get("/session/status")
+        response.raise_for_status()
+        assert response.json()[session_id]["type"] == "busy"
+        with OpenCodeManagerClient() as client:
+            assert client.session_status(session_id) == "busy"
+    finally:
+        release.set()
