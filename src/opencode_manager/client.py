@@ -709,7 +709,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         raw_status = payload.get(session_id)
         if not isinstance(raw_status, dict):
             return None
-        state = raw_status.get("state")
+        state = raw_status.get("type", raw_status.get("state"))
         if not isinstance(state, str) or not state.strip():
             return None
         return state.strip().lower()
