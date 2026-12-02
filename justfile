@@ -2,9 +2,11 @@ set fallback := true
 repo_root := justfile_directory()
 python_qc_justfile := env_var_or_default("OPENCODE_PYTHON_QC_JUSTFILE", "/home/dzack/ai/quality-control/justfile")
 
+[private]
 default:
     @just test
 
+[private]
 install:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -39,6 +41,16 @@ _quality-control:
     exec direnv exec "{{repo_root}}" \
         just --justfile "{{python_qc_justfile}}" --working-directory "{{repo_root}}" test
 
+[private]
 test: _lint _typecheck _quality-control
 
+[private]
 check: test
+
+[private]
+test-commit:
+    @ai-review-ci local-check --scope staged
+
+[private]
+test-push:
+    @ai-review-ci local-check --scope push
