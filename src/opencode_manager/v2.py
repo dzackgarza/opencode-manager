@@ -110,7 +110,16 @@ class SessionAPI:
         if response.headers.get("content-type", "").startswith("text/html"):
             return False
         data_object(response)
-        return True
+        legacy = http.get("/session", headers={"Accept": "application/json"})
+        if legacy.status_code == 404:
+            return True
+        legacy.raise_for_status()
+        content_type = legacy.headers.get("content-type")
+        if content_type is not None and content_type.startswith("text/html"):
+            return True
+        if isinstance(legacy.json(), list):
+            return False
+        raise PromptDeliveryError("Legacy session probe returned neither a session array nor UI.")
 
     def session(self, session_id: str) -> JsonDict:
         response = self.http.get(f"/api/session/{session_id}")

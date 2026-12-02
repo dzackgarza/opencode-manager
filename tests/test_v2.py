@@ -16,7 +16,15 @@ def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() 
     ):
         with httpx.Client(
             base_url="http://test",
-            transport=httpx.MockTransport(lambda _, response=response: response),
+            transport=httpx.MockTransport(
+                lambda request, response=response: (
+                    response
+                    if request.url.path == "/api/session/active"
+                    else httpx.Response(
+                        200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
+                    )
+                )
+            ),
         ) as http:
             assert SessionAPI.detect(http) is expected
     with (
@@ -26,6 +34,18 @@ def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() 
         pytest.raises(httpx.HTTPStatusError),
     ):
         SessionAPI.detect(http)
+
+
+def test_detection_prefers_legacy_on_transitional_server() -> None:
+    """OpenCode 1.18.18 exposes both read endpoints, but not the v2 prompt contract."""
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/session/active":
+            return httpx.Response(200, json={"data": {}})
+        assert request.url.path == "/session"
+        return httpx.Response(200, json=[])
+
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as http:
+        assert SessionAPI.detect(http) is False
 
 
 def test_cursor_is_opaque_and_order_is_only_sent_on_first_page() -> None:
@@ -153,6 +173,10 @@ def test_v2_submission_does_not_claim_a_later_turn(own_reply: bool) -> None:
         path = request.url.path
         if path == "/api/session/active":
             return httpx.Response(200, json={"data": {}})
+        if path == "/session":
+            return httpx.Response(
+                200, text="<html>UI</html>", headers={"Content-Type": "text/html"}
+            )
         if path == "/api/session/ses_test/prompt":
             return httpx.Response(200, json={"data": {"id": "msg_own"}})
         if path == "/api/experimental/session/ses_test/wait":
