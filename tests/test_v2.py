@@ -3,7 +3,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from opencode_manager.client import observed_identity
+from opencode_manager.client import OpenCodeManagerClient, SubmissionRequest, observed_identity
 from opencode_manager.errors import PromptDeliveryError, SessionLookupError
 from opencode_manager.v2 import SessionAPI, normalize_message, object_payload
 
@@ -122,3 +122,51 @@ def test_selection_events_after_an_assistant_are_not_ignored() -> None:
         ),
     ]
     assert observed_identity(messages) == ("new", "q/new#high")
+
+
+@pytest.mark.parametrize("own_reply", [True, False])
+def test_v2_submission_does_not_claim_a_later_turn(own_reply: bool) -> None:
+    records: list[dict[str, object]] = [{"id": "msg_own", "type": "user", "text": "first"}]
+    if own_reply:
+        records.extend(
+            [
+                {"id": "msg_event", "type": "agent-switched", "agent": "new"},
+                {
+                    "id": "msg_reply",
+                    "type": "assistant",
+                    "content": [{"type": "text", "text": "own reply"}],
+                },
+            ]
+        )
+    records.extend(
+        [
+            {"id": "msg_later", "type": "user", "text": "second"},
+            {
+                "id": "msg_other",
+                "type": "assistant",
+                "content": [{"type": "text", "text": "other reply"}],
+            },
+        ]
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/session/active":
+            return httpx.Response(200, json={"data": {}})
+        if path == "/api/session/ses_test/prompt":
+            return httpx.Response(200, json={"data": {"id": "msg_own"}})
+        if path == "/api/experimental/session/ses_test/wait":
+            return httpx.Response(200)
+        if path == "/api/session/ses_test/message":
+            return httpx.Response(200, json={"data": records, "cursor": {"next": None}})
+        raise AssertionError(f"Unexpected request: {request.method} {path}")
+
+    with OpenCodeManagerClient() as client:
+        client._http.close()
+        client._http = httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond))
+        request = SubmissionRequest(prompt="first", visibility="chat")
+        if own_reply:
+            assert client.submit_prompt("ses_test", request).assistant_message == "own reply"
+        else:
+            with pytest.raises(PromptDeliveryError, match="did not record"):
+                client.submit_prompt("ses_test", request)

@@ -685,9 +685,14 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             ),
             None,
         )
-        assistant = (
-            latest_assistant_text(after[prompt_index + 1 :]) if prompt_index is not None else None
-        )
+        turn: list[JsonDict] = []
+        if prompt_index is not None:
+            for message in after[prompt_index + 1 :]:
+                info = message.get("info")
+                if isinstance(info, dict) and info.get("role") == "user":
+                    break
+                turn.append(message)
+        assistant = latest_assistant_text(turn)
         if assistant is None:
             raise PromptDeliveryError(
                 f"Session {session_id} did not record the continued prompt and assistant turn."
