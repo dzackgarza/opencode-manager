@@ -304,7 +304,7 @@ def test_legacy_busy_state_matches_server(tmp_path: Path, monkeypatch: pytest.Mo
             with OpenCodeManagerClient() as client:
                 assert client.session_status(session_id) == "busy"
             runtime = LiveRuntime(str(http.base_url).rstrip("/"), other)
-            with pytest.raises(subprocess.TimeoutExpired, match="OpenCode state: busy"):
+            with pytest.raises(subprocess.TimeoutExpired, match="OpenCode state: busy; messages: 1 user, 1 assistant"):
                 runtime.run("wait", session_id, timeout=1)
         finally:
             release.set()
@@ -328,3 +328,7 @@ def test_legacy_wait_reports_terminal_provider_failure(tmp_path: Path, monkeypat
                 client.wait_until_idle(session_id, timeout_sec=12, wait=WaitConfig(require_new_assistant=True))
             with pytest.raises(PromptDeliveryError, match=r"APIError.*400"):
                 client.wait_until_idle(session_id, timeout_sec=4)
+            runtime = LiveRuntime(os.environ["OPENCODE_BASE_URL"], Path.cwd())
+            diagnostic = runtime._timeout_state(("wait", session_id))
+            assert "assistant errors: 1; HTTP error statuses: [400]" in diagnostic
+            assert "proof request rejected" not in diagnostic

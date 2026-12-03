@@ -72,7 +72,47 @@ class LiveRuntime:
             return f"OpenCode state: unavailable ({type(error).__name__})"
         entry = payload.get(args[1]) if isinstance(payload, dict) else None
         state = entry.get("type") if isinstance(entry, dict) else None
-        return f"OpenCode state: {state}" if state in ("busy", "idle", "retry") else "OpenCode state: unreported"
+        status = state if state in ("busy", "idle", "retry") else "unreported"
+        try:
+            response = httpx.get(f"{self.base_url}/session/{args[1]}/message", headers=headers, timeout=3.0)
+            response.raise_for_status()
+            messages = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            return f"OpenCode state: {status}; message metadata unavailable ({type(error).__name__})"
+        return f"OpenCode state: {status}; {self._message_metadata(messages)}"
+
+    @staticmethod
+    def _message_metadata(messages: object) -> str:
+        if not isinstance(messages, list):
+            return "message metadata unavailable (invalid response)"
+        roles = {"user": 0, "assistant": 0, "system": 0}
+        terminal = 0
+        errors = 0
+        http_statuses: set[int] = set()
+        for message in messages:
+            info = message.get("info") if isinstance(message, dict) else None
+            if not isinstance(info, dict):
+                continue
+            role = info.get("role")
+            if not isinstance(role, str) or role not in roles:
+                continue
+            roles[role] += 1
+            if role != "assistant":
+                continue
+            timing = info.get("time")
+            if isinstance(timing, dict) and isinstance(timing.get("completed"), int | float):
+                terminal += 1
+            error = info.get("error")
+            if isinstance(error, dict):
+                errors += 1
+                data = error.get("data")
+                code = data.get("statusCode") if isinstance(data, dict) else None
+                if isinstance(code, int) and 100 <= code <= 599:
+                    http_statuses.add(code)
+        return (
+            f"messages: {roles['user']} user, {roles['assistant']} assistant, {roles['system']} system; "
+            f"completed assistants: {terminal}; assistant errors: {errors}; HTTP error statuses: {sorted(http_statuses)}"
+        )
 
     def begin(self, prompt: str) -> str:
         result = self.run("begin-session", prompt, "--agent", PROOF_AGENT, "--json")

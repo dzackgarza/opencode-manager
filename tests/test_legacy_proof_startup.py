@@ -1,7 +1,6 @@
 import os
 import signal
 import subprocess
-from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -61,5 +60,4 @@ def test_legacy_startup_retries_stalled_health_response(tmp_path: Path) -> None:
             server.shutdown()
             thread.join()
             if pid_file.exists():
-                with suppress(ProcessLookupError):
-                    os.kill(int(pid_file.read_text()), signal.SIGTERM)
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)

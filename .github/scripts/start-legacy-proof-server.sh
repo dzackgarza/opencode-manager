@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 set -euo pipefail
 : "${OPENCODE_AUTH_JSON:?Missing required secret OPENCODE_AUTH_JSON for live OpenCode proofs}"
 umask 077
