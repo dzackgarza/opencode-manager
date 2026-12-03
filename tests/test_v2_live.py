@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from opencode_manager.client import OpenCodeManagerClient, SubmissionRequest, WaitConfig, observed_identity
+from opencode_manager.config import SessionContext, session_headers
 from opencode_manager.errors import PromptDeliveryError
 from opencode_manager.v2 import object_payload
 
@@ -282,16 +283,20 @@ def test_legacy_busy_state_matches_server(tmp_path: Path, monkeypatch: pytest.Mo
             super().do_POST()
 
     with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18", handler=HeldProvider) as http:
-        response = http.post("/session", json={"title": "Busy state proof"})
+        other = Path.cwd() / "other workspace"
+        other.mkdir()
+        headers = session_headers(SessionContext(directory=str(other)))
+        response = http.post("/session", headers=headers, json={"title": "Busy state proof"})
         response.raise_for_status()
         session_id = response.json()["id"]
         try:
             http.post(
                 f"/session/{session_id}/prompt_async",
+                headers=headers,
                 json={"agent": "proof-agent", "model": {"providerID": "proof", "modelID": "echo"}, "parts": [{"type": "text", "text": "status proof"}]},
             ).raise_for_status()
             assert entered.wait(25)
-            response = http.get("/session/status")
+            response = http.get("/session/status", headers=headers)
             response.raise_for_status()
             assert response.json()[session_id]["type"] == "busy"
             with OpenCodeManagerClient() as client:
