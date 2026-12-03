@@ -18,7 +18,7 @@ def test_doctor_prefers_project_config_under_standard_precedence(tmp_path) -> No
         "OPENCODE_BASE_URL": "http://127.0.0.1:4097",
     }
     result = subprocess.run(
-        [sys.executable, "-m", "opencode_manager.cli", "doctor", "--json", "--skip-server-check"],
+        [sys.executable, "-m", "opencode_manager.cli", "doctor", "--json", "--skip-server-check", "--timeout-sec", "2.5"],
         cwd=ROOT,
         env=env,
         check=False,

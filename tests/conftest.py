@@ -11,6 +11,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from opencode_manager.config import SessionContext, session_headers
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 DEFAULT_BASE_URL = os.environ.get("OPENCODE_BASE_URL", "http://127.0.0.1:4097")
@@ -38,20 +40,78 @@ class LiveRuntime:
         return {**os.environ, "OPENCODE_BASE_URL": self.base_url}
 
     def run(self, *args: str, timeout: int = 180) -> CliResult:
-        completed = subprocess.run(
-            ["ocm", *args],
-            cwd=self.workspace_dir,
-            env=self.env(),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        try:
+            completed = subprocess.run(
+                ["ocm", *args],
+                cwd=self.workspace_dir,
+                env=self.env(),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            error.add_note(self._timeout_state(args))
+            raise
         return CliResult(
             args=list(args),
             exit_code=completed.returncode,
             stdout=completed.stdout.strip(),
             stderr=completed.stderr.strip(),
+        )
+
+    def _timeout_state(self, args: tuple[str, ...]) -> str:
+        if len(args) < 2 or args[0] not in {"wait", "chat", "final", "delete", "transcript"}:
+            return "OpenCode state: no session ID available"
+        headers = session_headers(SessionContext(directory=str(self.workspace_dir)))
+        try:
+            response = httpx.get(f"{self.base_url}/session/status", headers=headers, timeout=3.0)
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            return f"OpenCode state: unavailable ({type(error).__name__})"
+        entry = payload.get(args[1]) if isinstance(payload, dict) else None
+        state = entry.get("type") if isinstance(entry, dict) else None
+        status = state if state in ("busy", "idle", "retry") else "unreported"
+        try:
+            response = httpx.get(f"{self.base_url}/session/{args[1]}/message", headers=headers, timeout=3.0)
+            response.raise_for_status()
+            messages = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            return f"OpenCode state: {status}; message metadata unavailable ({type(error).__name__})"
+        return f"OpenCode state: {status}; {self._message_metadata(messages)}"
+
+    @staticmethod
+    def _message_metadata(messages: object) -> str:
+        if not isinstance(messages, list):
+            return "message metadata unavailable (invalid response)"
+        roles = {"user": 0, "assistant": 0, "system": 0}
+        terminal = 0
+        errors = 0
+        http_statuses: set[int] = set()
+        for message in messages:
+            info = message.get("info") if isinstance(message, dict) else None
+            if not isinstance(info, dict):
+                continue
+            role = info.get("role")
+            if not isinstance(role, str) or role not in roles:
+                continue
+            roles[role] += 1
+            if role != "assistant":
+                continue
+            timing = info.get("time")
+            if isinstance(timing, dict) and isinstance(timing.get("completed"), int | float):
+                terminal += 1
+            error = info.get("error")
+            if isinstance(error, dict):
+                errors += 1
+                data = error.get("data")
+                code = data.get("statusCode") if isinstance(data, dict) else None
+                if isinstance(code, int) and 100 <= code <= 599:
+                    http_statuses.add(code)
+        return (
+            f"messages: {roles['user']} user, {roles['assistant']} assistant, {roles['system']} system; "
+            f"completed assistants: {terminal}; assistant errors: {errors}; HTTP error statuses: {sorted(http_statuses)}"
         )
 
     def begin(self, prompt: str) -> str:
@@ -113,13 +173,11 @@ def ensure_live_server_for_live_tests(request: pytest.FixtureRequest) -> None:
         return
     response = httpx.get(f"{DEFAULT_BASE_URL}/app", timeout=5.0)
     assert response.status_code == 200, (
-        f"expected live OpenCode server at {DEFAULT_BASE_URL}; run this suite through the "
-        "managed CI proof workflow or export OPENCODE_BASE_URL before invoking pytest directly"
+        f"expected live OpenCode server at {DEFAULT_BASE_URL}; run this suite through the managed CI proof workflow or export OPENCODE_BASE_URL before invoking pytest directly"
     )
     project_config = ROOT / "opencode.json"
     assert project_config.is_file(), (
-        f"expected repo-local OpenCode config at {project_config}; "
-        "run the live suite from the repository root so standard project config discovery applies"
+        f"expected repo-local OpenCode config at {project_config}; run the live suite from the repository root so standard project config discovery applies"
     )
 
 

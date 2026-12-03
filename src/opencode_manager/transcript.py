@@ -137,9 +137,7 @@ def _part_duration_hint(part: JsonDict) -> tuple[int | float | None, str | None]
     return max(0.0, float(latency_s) * 1000), "legacy tool timing"
 
 
-def _time_from_mapping(
-    value: object, field: str, source: str
-) -> tuple[int | float | None, str | None]:
+def _time_from_mapping(value: object, field: str, source: str) -> tuple[int | float | None, str | None]:
     if not isinstance(value, dict):
         return None, None
     timestamp = _as_number(value.get(field))
@@ -155,15 +153,11 @@ def _tool_state_time(part: JsonDict, field: str) -> tuple[int | float | None, st
     return _time_from_mapping(state.get("time"), field, "tool state")
 
 
-def _content_part_time(
-    part: JsonDict, field: str, part_type: str
-) -> tuple[int | float | None, str | None]:
+def _content_part_time(part: JsonDict, field: str, part_type: str) -> tuple[int | float | None, str | None]:
     return _time_from_mapping(part.get("time"), field, f"{part_type} part")
 
 
-def _part_boundary_ms(
-    part_type: object, message: JsonDict
-) -> tuple[int | float | None, str | None]:
+def _part_boundary_ms(part_type: object, message: JsonDict) -> tuple[int | float | None, str | None]:
     if part_type == "step-start":
         return _message_created_ms(message), "assistant message start"
     if part_type == "step-finish":
@@ -223,9 +217,7 @@ def _fill_missing_step_starts(steps: list[JsonDict], message: JsonDict) -> None:
         step["started_ms"], step["started_source"] = _fallback_step_start(steps, index, message)
 
 
-def _fallback_step_start(
-    steps: list[JsonDict], index: int, message: JsonDict
-) -> tuple[int | float | None, str]:
+def _fallback_step_start(steps: list[JsonDict], index: int, message: JsonDict) -> tuple[int | float | None, str]:
     previous = steps[index - 1] if index > 0 else None
     if previous is None:
         return _message_created_ms(message), "assistant message start"
@@ -246,9 +238,7 @@ def _fill_missing_step_completions(steps: list[JsonDict], message: JsonDict) -> 
         )
 
 
-def _fallback_step_completion(
-    steps: list[JsonDict], index: int, message: JsonDict
-) -> tuple[int | float | None, str]:
+def _fallback_step_completion(steps: list[JsonDict], index: int, message: JsonDict) -> tuple[int | float | None, str]:
     next_step = steps[index + 1] if index + 1 < len(steps) else None
     if next_step is None:
         return _message_completed_ms(message), "assistant message completion"
@@ -273,11 +263,7 @@ def _mirror_missing_boundary(
 def _coerce_reversed_step_boundary(step: JsonDict) -> None:
     started = step["started_ms"]
     completed = step["completed_ms"]
-    if not (
-        isinstance(started, int | float)
-        and isinstance(completed, int | float)
-        and completed < started
-    ):
+    if not (isinstance(started, int | float) and isinstance(completed, int | float) and completed < started):
         return
     step["completed_ms"] = started
     if not step["completed_source"]:
@@ -336,6 +322,8 @@ def _build_turns(messages: list[JsonDict]) -> list[JsonDict]:
     for message in messages:
         info = message.get("info")
         role = info.get("role") if isinstance(info, dict) else None
+        if isinstance(info, dict) and "type" in info and role not in {"user", "assistant"}:
+            continue
         if role == "user":
             if current is not None:
                 turns.append(current)
@@ -370,9 +358,7 @@ def _tool_step_payload(step: JsonDict, part: JsonDict, duration: str) -> JsonDic
     }
 
 
-def _content_step_payload(
-    step: JsonDict, part: JsonDict, duration: str, part_type: str
-) -> JsonDict:
+def _content_step_payload(step: JsonDict, part: JsonDict, duration: str, part_type: str) -> JsonDict:
     return {
         "contentText": _render_value(part.get("text", part)),
         "duration": duration,
@@ -411,9 +397,7 @@ def _step_duration(step: JsonDict) -> str:
 def _render_assistant_message(message: JsonDict, *, index: int) -> JsonDict:
     info_dict = _as_json_dict(message.get("info"))
     parts = _as_json_list(message.get("parts"))
-    rendered_steps = [
-        rendered for rendered in (_render_step(step) for step in _build_steps(message)) if rendered
-    ]
+    rendered_steps = [rendered for rendered in (_render_step(step) for step in _build_steps(message)) if rendered]
     return {
         "duration": _duration_text(_message_created_ms(message), _message_completed_ms(message)),
         "finish": str(info_dict.get("finish", "unknown")),
@@ -424,9 +408,7 @@ def _render_assistant_message(message: JsonDict, *, index: int) -> JsonDict:
     }
 
 
-def _turn_range(
-    turn: JsonDict, user_message: JsonDict | None, assistant_messages: list[JsonDict]
-) -> tuple[int | float | None, int | float | None]:
+def _turn_range(turn: JsonDict, user_message: JsonDict | None, assistant_messages: list[JsonDict]) -> tuple[int | float | None, int | float | None]:
     turn_start = turn.get("started_ms") or _message_created_ms(user_message)
     final_message = assistant_messages[-1] if assistant_messages else user_message
     turn_end = turn.get("completed_ms") or _message_completed_ms(final_message)
@@ -459,10 +441,7 @@ def _render_turn(turn: JsonDict) -> JsonDict:
     turn_start, turn_end = _turn_range(turn, user_message, assistant_messages)
     user_parts = _as_json_list(user_message.get("parts")) if user_message is not None else []
     user_info = _as_json_dict(user_message.get("info")) if user_message is not None else {}
-    rendered_assistant_messages = [
-        _render_assistant_message(message, index=index)
-        for index, message in enumerate(assistant_messages, start=1)
-    ]
+    rendered_assistant_messages = [_render_assistant_message(message, index=index) for index, message in enumerate(assistant_messages, start=1)]
     return {
         "assistantMessages": rendered_assistant_messages,
         "duration": _duration_text(turn_start, turn_end),
@@ -476,17 +455,23 @@ def render_transcript_json(data: JsonDict) -> JsonDict:
     info = data.get("info")
     messages = data.get("messages")
     if not isinstance(info, dict) or not isinstance(messages, list):
-        raise TranscriptRenderError(
-            "Transcript export must contain object fields 'info' and 'messages'."
-        )
+        raise TranscriptRenderError("Transcript export must contain object fields 'info' and 'messages'.")
     turns = _build_turns([message for message in messages if isinstance(message, dict)])
     rendered_turns = [_render_turn(turn) for turn in turns]
-    return {
+    result: JsonDict = {
         "directory": str(info.get("directory", "unknown")),
         "sessionID": str(info.get("id", "unknown")),
         "title": str(info.get("title", "unknown")),
         "turns": rendered_turns,
     }
+    events = [
+        event
+        for message in messages
+        if isinstance(message, dict) and isinstance((event := message.get("info")), dict) and "type" in event and event.get("role") not in {"user", "assistant"}
+    ]
+    if events:
+        result["events"] = events
+    return result
 
 
 def _render_markdown_step(lines: list[str], step: JsonDict) -> None:
@@ -549,6 +534,11 @@ def render_transcript_markdown(data: JsonDict, options: RenderOptions | None = N
     for turn in turns:
         if isinstance(turn, dict):
             _render_markdown_turn(lines, turn)
+    events = rendered.get("events")
+    if isinstance(events, list):
+        lines.extend(["## Session events", ""])
+        for event in events:
+            lines.extend(["```json", json.dumps(event, indent=2), "```", ""])
     return "\n".join(lines).rstrip() + "\n"
 
 

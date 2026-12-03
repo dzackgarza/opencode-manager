@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${OPENCODE_AUTH_JSON:?Missing required secret OPENCODE_AUTH_JSON for live OpenCode proofs}"
+umask 077
+mkdir -p "$HOME/.local/share/opencode"
+printf '%s' "$OPENCODE_AUTH_JSON" > "$HOME/.local/share/opencode/auth.json"
+nohup "$RUNNER_TEMP/opencode-legacy/opencode" serve --hostname 127.0.0.1 --port 4097 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 < /dev/null &
+echo "$!" > "$RUNNER_TEMP/opencode-serve.pid"
+deadline=$((SECONDS + 120))
+while (( SECONDS < deadline )); do
+  if curl -fsS --connect-timeout 2 --max-time 5 "$OPENCODE_BASE_URL/global/health" 2>/dev/null | jq -e '.healthy == true and .version == "1.18.18"' >/dev/null; then
+    exit 0
+  fi
+  sleep 1
+done
+echo "Timed out waiting for OpenCode 1.18.18 proof server." >&2
+exit 1

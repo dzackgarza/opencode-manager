@@ -40,10 +40,7 @@ from .transcript import RenderOptions, render_transcript_json, render_transcript
 
 app = App(
     name="ocm",
-    help=(
-        "Proof-first workflow CLI for managing real OpenCode sessions and proving "
-        "continued-session behavior from live state."
-    ),
+    help=("Proof-first workflow CLI for managing real OpenCode sessions and proving continued-session behavior from live state."),
 )
 
 
@@ -113,9 +110,7 @@ def _project_default_agent(start: Path | None = None) -> str | None:
     try:
         payload = json_lib.loads(project_config.read_text(encoding="utf-8"))
     except (OSError, json_lib.JSONDecodeError) as exc:
-        raise OpxError(
-            f"Failed to parse project OpenCode config at {project_config}: {exc}"
-        ) from exc
+        raise OpxError(f"Failed to parse project OpenCode config at {project_config}: {exc}") from exc
     if not isinstance(payload, dict):
         return None
     default_agent = payload.get("default_agent")
@@ -125,9 +120,7 @@ def _project_default_agent(start: Path | None = None) -> str | None:
     return value or None
 
 
-def _doctor_checks(
-    resolved_base_url: str, config_origin: str, config_path: Path, proof_workspace: Path
-) -> list[DoctorCheck]:
+def _doctor_checks(resolved_base_url: str, config_origin: str, config_path: Path, proof_workspace: Path) -> list[DoctorCheck]:
     config_label = {
         "project": "project",
         "custom": "custom override",
@@ -143,9 +136,7 @@ def _doctor_checks(
             name="config_path",
             ok=config_path.is_file(),
             detail=(
-                f"Resolved {config_label} OpenCode config at {config_path}."
-                if config_path.is_file()
-                else f"Resolved {config_label} OpenCode config is missing: {config_path}."
+                f"Resolved {config_label} OpenCode config at {config_path}." if config_path.is_file() else f"Resolved {config_label} OpenCode config is missing: {config_path}."
             ),
         ),
         DoctorCheck(
@@ -202,24 +193,15 @@ def _doctor_report(command: DoctorCommand) -> DoctorReport:
     )
 
 
-def _render_live_transcript(
-    client: OpenCodeManagerClient,
-    session_id: str,
-    *,
-    as_json: bool,
-    saved_copy_path: str | None = None,
-) -> str:
-    exported = client.transcript_export(session_id)
-    if as_json:
+def _render_live_transcript(client: OpenCodeManagerClient, command: TranscriptCommand) -> str:
+    exported = client.transcript_export(command.session_id)
+    if command.json_output:
         return json_lib.dumps(render_transcript_json(exported), indent=2)
-    return render_transcript_markdown(exported, RenderOptions(saved_copy_path=saved_copy_path))
+    return render_transcript_markdown(exported, RenderOptions(saved_copy_path=command.output))
 
 
-def _write_transcript_output(content: str, *, output: str | None, tee_temp: bool) -> None:
-    if output and tee_temp:
-        raise OpxError("Use either --output or --tee-temp, not both.")
-
-    if tee_temp:
+def _write_transcript_output(content: str, command: TranscriptCommand) -> None:
+    if command.tee_temp:
         suffix = ".json" if content.lstrip().startswith("{") else ".md"
         stamp = int(datetime.now(tz=UTC).timestamp())
         temp_path = Path(gettempdir()) / f"opencode-transcript-{stamp}{suffix}"
@@ -227,8 +209,8 @@ def _write_transcript_output(content: str, *, output: str | None, tee_temp: bool
         sys.stdout.write(content)
         return
 
-    if output:
-        resolved = Path(output).resolve()
+    if command.output:
+        resolved = Path(command.output).resolve()
         resolved.write_text(content, encoding="utf-8")
         _write_stdout_line(str(resolved))
         return
@@ -237,22 +219,8 @@ def _write_transcript_output(content: str, *, output: str | None, tee_temp: bool
 
 
 @app.command(name="one-shot")
-def one_shot(
-    prompt: str,
-    *,
-    agent: str | None = None,
-    model: str | None = None,
-    render_transcript: Annotated[bool, Parameter(name="--transcript")] = False,
-) -> None:
+def one_shot(command: Annotated[OneShotCommand, Parameter(name="*")]) -> None:
     """Create a session, run a complete turn (including tool calls), print result, and delete it."""
-    command = OneShotCommand.model_validate(
-        {
-            "prompt": prompt,
-            "agent": agent,
-            "model": model,
-            "transcript": render_transcript,
-        }
-    )
     with OpenCodeManagerClient() as client:
         session = client.create_session(title=f"ocm:one-shot:{datetime.now(tz=UTC).isoformat()}")
         session_id = str(session["id"])
@@ -275,29 +243,18 @@ def one_shot(
                 context=context,
             )
             if command.transcript:
-                sys.stdout.write(_render_live_transcript(client, session_id, as_json=False))
+                sys.stdout.write(_render_live_transcript(client, TranscriptCommand(session_id=session_id)))
                 return
             if not result.assistant_message:
-                raise OpxError(
-                    f"No assistant reply was recorded for one-shot session {session_id}."
-                )
+                raise OpxError(f"No assistant reply was recorded for one-shot session {session_id}.")
             _write_stdout_line(result.assistant_message)
         finally:
             client.delete_session(session_id, context=context)
 
 
 @app.command(name="begin-session")
-def begin_session(
-    prompt: str,
-    *,
-    agent: str | None = None,
-    model: str | None = None,
-    json: bool = False,
-) -> None:
+def begin_session(command: Annotated[BeginSessionCommand, Parameter(name="*")]) -> None:
     """Create a session and submit the opening prompt. Use `ocm wait` to block until idle."""
-    command = BeginSessionCommand.model_validate(
-        {"prompt": prompt, "agent": agent, "model": model, "json_output": json}
-    )
     with OpenCodeManagerClient() as client:
         session = client.create_session(title=f"ocm:session:{datetime.now(tz=UTC).isoformat()}")
         session_id = str(session["id"])
@@ -324,31 +281,17 @@ def begin_session(
         _write_stdout_line(session_id)
 
 
-def _continued_prompt(
-    *,
-    session_id: str,
-    prompt: str,
-    system: bool,
-    no_reply: bool,
-    json: bool,
-) -> None:
-    command = ContinuedPromptCommand.model_validate(
-        {
-            "session_id": session_id,
-            "prompt": prompt,
-            "system": system,
-            "no_reply": no_reply,
-            "json_output": json,
-        }
-    )
+@app.command
+def chat(command: Annotated[ContinuedPromptCommand, Parameter(name="*")]) -> None:
+    """Continue a session with a user-visible prompt or an agent-only system prompt."""
     with OpenCodeManagerClient() as client:
-        result = client.submit_prompt(
+        submit = client.queue_prompt if command.no_reply else client.submit_prompt
+        result = submit(
             command.session_id,
             SubmissionRequest(
                 prompt=command.prompt,
                 visibility=command.visibility,
             ),
-            no_reply=command.no_reply,
         )
         if command.json_output:
             _write_stdout_line(
@@ -366,44 +309,13 @@ def _continued_prompt(
         if result.assistant_message:
             _write_stdout_line(result.assistant_message)
             return
-        _write_stdout_line(session_id)
+        _write_stdout_line(command.session_id)
 
 
 @app.command
-def chat(
-    session_id: str,
-    prompt: str,
-    *,
-    system: Annotated[
-        bool,
-        Parameter(
-            help=(
-                "Record an agent-only system message in the transcript. "
-                "It affects the agent state but is not shown as a user-visible prompt."
-            )
-        ),
-    ] = False,
-    no_reply: Annotated[
-        bool, Parameter(help="Queue the prompt without resuming the agent turn.")
-    ] = False,
-    json: bool = False,
-) -> None:
-    """Continue a session with a user-visible prompt or an agent-only system prompt."""
-    _continued_prompt(
-        session_id=session_id,
-        prompt=prompt,
-        system=system,
-        no_reply=no_reply,
-        json=json,
-    )
-
-
-@app.command
-def wait(session_id: str, *, json: bool = False, timeout_sec: float = 180.0) -> None:
+def wait(command: Annotated[WaitCommand, Parameter(name="*")], *, timeout_sec: float = 180.0) -> None:
     """Wait until the session becomes idle and return the latest assistant reply when present."""
-    command = WaitCommand.model_validate(
-        {"session_id": session_id, "json_output": json, "timeout_sec": timeout_sec}
-    )
+    command = WaitCommand.model_validate({**command.model_dump(), "timeout_sec": timeout_sec})
     with OpenCodeManagerClient() as client:
         messages = client.list_messages(command.session_id)
         initial_assistant_count = len(assistant_texts(messages))
@@ -439,43 +351,16 @@ def wait(session_id: str, *, json: bool = False, timeout_sec: float = 180.0) -> 
 
 
 @app.command
-def transcript(
-    session_id: str,
-    *,
-    json: bool = False,
-    output: str | None = None,
-    tee_temp: bool = False,
-) -> None:
+def transcript(command: Annotated[TranscriptCommand, Parameter(name="*")]) -> None:
     """Render the canonical transcript for a live session."""
-    command = TranscriptCommand.model_validate(
-        {
-            "session_id": session_id,
-            "json_output": json,
-            "output": output,
-            "tee_temp": tee_temp,
-        }
-    )
     with OpenCodeManagerClient() as client:
-        content = _render_live_transcript(
-            client,
-            command.session_id,
-            as_json=command.json_output,
-            saved_copy_path=command.output,
-        )
-    _write_transcript_output(content, output=command.output, tee_temp=command.tee_temp)
+        content = _render_live_transcript(client, command)
+    _write_transcript_output(content, command)
 
 
 @app.command
-def final(
-    session_id: str,
-    prompt: str,
-    *,
-    render_transcript: Annotated[bool, Parameter(name="--transcript")] = False,
-) -> None:
+def final(command: Annotated[FinalCommand, Parameter(name="*")]) -> None:
     """Continue one final turn, print the result, and delete the session."""
-    command = FinalCommand.model_validate(
-        {"session_id": session_id, "prompt": prompt, "transcript": render_transcript}
-    )
     with OpenCodeManagerClient() as client:
         context = client.session_context(command.session_id)
         try:
@@ -488,14 +373,12 @@ def final(
                 ),
             )
             if command.transcript:
-                sys.stdout.write(_render_live_transcript(client, command.session_id, as_json=False))
+                sys.stdout.write(_render_live_transcript(client, TranscriptCommand(session_id=command.session_id)))
                 return
             messages = client.list_messages(command.session_id, context=context)
             assistant_message = assistant_texts(messages)
             if not assistant_message:
-                raise OpxError(
-                    f"No assistant reply was recorded before deleting session {command.session_id}."
-                )
+                raise OpxError(f"No assistant reply was recorded before deleting session {command.session_id}.")
             _write_stdout_line(assistant_message[-1])
         finally:
             client.delete_session(command.session_id, context=context)
@@ -511,20 +394,9 @@ def delete(session_id: str) -> None:
 
 
 @app.command
-def doctor(
-    *,
-    json: bool = False,
-    skip_server_check: bool = False,
-    timeout_sec: float = 5.0,
-) -> None:
+def doctor(command: Annotated[DoctorCommand | None, Parameter(name="*")] = None, *, timeout_sec: float = 5.0) -> None:
     """Verify local CLI setup, config resolution, and optional server reachability."""
-    command = DoctorCommand.model_validate(
-        {
-            "json_output": json,
-            "skip_server_check": skip_server_check,
-            "timeout_sec": timeout_sec,
-        }
-    )
+    command = DoctorCommand.model_validate({**(command or DoctorCommand()).model_dump(), "timeout_sec": timeout_sec})
     report = _doctor_report(command)
     if command.json_output:
         _write_stdout_line(json_lib.dumps(report.as_json(), indent=2))

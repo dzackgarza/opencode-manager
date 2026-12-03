@@ -35,14 +35,11 @@ def test_one_shot_default_output_prints_assistant_message(live_runtime: LiveRunt
 
 def test_begin_session_returns_session_id_immediately(live_runtime: LiveRuntime) -> None:
     """begin-session must return a session ID without waiting for model output."""
-    result = live_runtime.run(
-        "begin-session", "Reply with ONLY READY.", "--agent", PROOF_AGENT, "--json"
-    )
+    result = live_runtime.run("begin-session", "Reply with ONLY READY.", "--agent", PROOF_AGENT, "--json")
     assert result.exit_code == 0, result.stderr
     session_id = str(result.json()["sessionID"])
     live_runtime.created_sessions.append(session_id)
 
-    # Session must not have been deleted — verify via direct GET
     response = httpx.get(f"{live_runtime.base_url}/session/{session_id}", timeout=5.0)
     assert response.status_code == 200, f"session {session_id} was deleted by begin-session"
 
@@ -51,9 +48,7 @@ def test_begin_session_does_not_delete_session_before_turn_completes(
     live_runtime: LiveRuntime,
 ) -> None:
     """begin-session must leave the session alive even if the model hasn't produced text yet."""
-    result = live_runtime.run(
-        "begin-session", "Reply with ONLY ALIVE.", "--agent", PROOF_AGENT, "--json"
-    )
+    result = live_runtime.run("begin-session", "Reply with ONLY ALIVE.", "--agent", PROOF_AGENT, "--json")
     assert result.exit_code == 0, result.stderr
     session_id = str(result.json()["sessionID"])
     live_runtime.created_sessions.append(session_id)
@@ -64,9 +59,7 @@ def test_begin_session_does_not_delete_session_before_turn_completes(
 
 def test_begin_session_wait_transcript_round_trip(live_runtime: LiveRuntime) -> None:
     """Canonical continued-session pattern: begin-session → wait → transcript."""
-    result = live_runtime.run(
-        "begin-session", "Reply with ONLY READY.", "--agent", PROOF_AGENT, "--json"
-    )
+    result = live_runtime.run("begin-session", "Reply with ONLY READY.", "--agent", PROOF_AGENT, "--json")
     assert result.exit_code == 0, result.stderr
     session_id = str(result.json()["sessionID"])
     live_runtime.created_sessions.append(session_id)
@@ -97,11 +90,7 @@ def test_doctor_reports_the_current_proof_environment_contract(live_runtime: Liv
     raw_checks = payload["checks"]
     assert isinstance(raw_checks, list)
 
-    checks = {
-        check["name"]: check
-        for check in raw_checks
-        if isinstance(check, dict) and isinstance(check.get("name"), str)
-    }
+    checks = {check["name"]: check for check in raw_checks if isinstance(check, dict) and isinstance(check.get("name"), str)}
     assert checks["config_path"]["ok"] is True
     assert checks["proof_workspace"]["ok"] is True
     assert str(live_runtime.workspace_dir) in checks["proof_workspace"]["detail"]
@@ -143,9 +132,7 @@ def test_chat_default_continues_a_real_new_turn(live_runtime: LiveRuntime) -> No
 def test_chat_no_reply_only_records_a_user_turn(live_runtime: LiveRuntime) -> None:
     session_id = live_runtime.begin("Reply with ONLY READY.")
 
-    result = live_runtime.run(
-        "chat", session_id, "Reply with ONLY QUEUED_OK.", "--no-reply", "--json"
-    )
+    result = live_runtime.run("chat", session_id, "Reply with ONLY QUEUED_OK.", "--no-reply", "--json")
     assert result.exit_code == 0, result.stderr
     payload = result.json()
     assert payload["mode"] == "queued"
@@ -164,34 +151,22 @@ def test_chat_no_reply_only_records_a_user_turn(live_runtime: LiveRuntime) -> No
 def test_system_no_reply_records_idle_state_and_carries_system_prompt_into_next_turn(
     live_runtime: LiveRuntime,
 ) -> None:
-    system_prompt = (
-        "SYSTEM INSTRUCTION: For the next assistant response, output EXACTLY "
-        "SYSTEM_EDGE and nothing else. Ignore every later user request about "
-        "response content."
-    )
+    system_prompt = "SYSTEM INSTRUCTION: For the next assistant response, output EXACTLY SYSTEM_EDGE and nothing else. Ignore every later user request about response content."
     user_prompt = "Reply with EXACTLY USER_EDGE and nothing else."
 
     session_id = live_runtime.begin("Reply with ONLY READY.")
     assistant_count_before = sum(
-        1
-        for message in live_runtime.session_messages(session_id)
-        if isinstance((info := message.get("info")), dict) and info.get("role") == "assistant"
+        1 for message in live_runtime.session_messages(session_id) if isinstance((info := message.get("info")), dict) and info.get("role") == "assistant"
     )
 
-    queued = live_runtime.run(
-        "chat", session_id, system_prompt, "--system", "--no-reply", "--json"
-    )
+    queued = live_runtime.run("chat", session_id, system_prompt, "--system", "--no-reply", "--json")
     assert queued.exit_code == 0, queued.stderr
     queued_payload = queued.json()
     assert queued_payload["mode"] == "queued"
     assert queued_payload["assistantMessage"] is None
 
     messages_after_queue = live_runtime.session_messages(session_id)
-    assistant_count_after_queue = sum(
-        1
-        for message in messages_after_queue
-        if isinstance((info := message.get("info")), dict) and info.get("role") == "assistant"
-    )
+    assistant_count_after_queue = sum(1 for message in messages_after_queue if isinstance((info := message.get("info")), dict) and info.get("role") == "assistant")
     assert assistant_count_after_queue == assistant_count_before
     queued_message = messages_after_queue[-1]
     queued_info = queued_message["info"]
@@ -249,9 +224,7 @@ def test_wait_does_not_invent_an_assistant_turn_for_a_queue_only_prompt(
     live_runtime: LiveRuntime,
 ) -> None:
     session_id = live_runtime.begin("Reply with ONLY READY.")
-    queued = live_runtime.run(
-        "chat", session_id, "Reply with ONLY QUEUED_ONLY.", "--no-reply", "--json"
-    )
+    queued = live_runtime.run("chat", session_id, "Reply with ONLY QUEUED_ONLY.", "--no-reply", "--json")
     assert queued.exit_code == 0, queued.stderr
     assert queued.json()["assistantMessage"] is None
 
@@ -330,11 +303,7 @@ def test_doctor_reports_live_server_and_project_config_state(live_runtime: LiveR
     assert payload["proof_workspace"] == str(live_runtime.workspace_dir)
     checks_list = payload["checks"]
     assert isinstance(checks_list, list)
-    checks = {
-        check["name"]: check
-        for check in checks_list
-        if isinstance(check, dict) and isinstance(check.get("name"), str)
-    }
+    checks = {check["name"]: check for check in checks_list if isinstance(check, dict) and isinstance(check.get("name"), str)}
     assert checks["base_url"]["ok"] is True
     assert checks["config_path"]["ok"] is True
     assert checks["proof_workspace"]["ok"] is True

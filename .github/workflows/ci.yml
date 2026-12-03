@@ -8,7 +8,115 @@ name: CI
     - main
 jobs:
   check:
-    uses: dzackgarza/opencode-plugins/.github/workflows/python-cli-ci.yml@main
-    with:
-      use_opencode_server: true
-    secrets: inherit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    env:
+      OPENCODE_BASE_URL: http://127.0.0.1:4097
+      QC_TIER: test-ci
+      QC_PROFILE: python
+      QC_ENFORCEMENT: all
+      DIFF_COVER_BASE: ${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref || github.event.repository.default_branch) }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.14'
+    - uses: astral-sh/setup-uv@v6
+    - uses: extractions/setup-just@v4
+      with:
+        github-token: ${{ github.token }}
+        just-version: 1.59.0
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - uses: oven-sh/setup-bun@v2
+    - name: Install shared QC outside the project
+      run: |
+        git clone --depth 1 https://github.com/dzackgarza/ai-review-ci.git "$HOME/ai-review-ci"
+        just -f "$HOME/ai-review-ci/ci/runner.just" setup-infra
+    - name: Install QC system packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pandoc ripgrep unzip jq gh direnv
+    - name: Install pandoc-flowmark (pinned)
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        tag=flowmark-3.10.2-4
+        curl --fail --location --retry 3 -o pandoc-flowmark.tar.gz "https://github.com/dzackgarza/pandoc/releases/download/$tag/$tag-linux-amd64.tar.gz"
+        echo '50ce56aa651ce19e94a7c9f2d0376f3b09510396659f5e39a56fff9f3a83d2a9  pandoc-flowmark.tar.gz' | sha256sum -c -
+        tar -xzf pandoc-flowmark.tar.gz
+        sudo install -m755 "$tag-linux-amd64/pandoc-flowmark" /usr/local/bin/pandoc-flowmark
+    - name: Prepare project environment
+      run: |
+        printf 'export DIRENV_CONFIGURED_CORRECTLY=1\n' > "$HOME/.envrc"
+        direnv allow .
+        just install
+    - name: Fetch repository policy metadata
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh api --method GET "repos/$GITHUB_REPOSITORY/topics" > "$RUNNER_TEMP/ai-review-ci-repository-topics.json"
+    - name: Install pinned legacy OpenCode
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/opencode-legacy"
+        cd "$RUNNER_TEMP/opencode-legacy"
+        curl --fail --location --retry 3 -o opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v1.18.18/opencode-linux-x64.tar.gz
+        echo '0cddc222418b8553669905a8980c0cda7088f00da24d83d6ac76b01c9fdb2aaf  opencode.tar.gz' | sha256sum -c -
+        tar -xzf opencode.tar.gz
+        echo "OPENCODE_LEGACY_BIN=$RUNNER_TEMP/opencode-legacy/opencode" >> "$GITHUB_ENV"
+    - name: Install pinned OpenCode 2.3.2 for coverage
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/opencode-v232"
+        cd "$RUNNER_TEMP/opencode-v232"
+        curl --fail --location --retry 3 -o opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v2.3.2/opencode-linux-x64.tar.gz
+        echo '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0  opencode.tar.gz' | sha256sum -c -
+        tar -xzf opencode.tar.gz
+        echo "OPENCODE_232_BIN=$RUNNER_TEMP/opencode-v232/opencode" >> "$GITHUB_ENV"
+    - name: Start authenticated legacy proof server
+      timeout-minutes: 3
+      env:
+        OPENCODE_AUTH_JSON: ${{ secrets.OPENCODE_AUTH_JSON }}
+      run: bash .github/scripts/start-legacy-proof-server.sh
+    - name: Run checks and legacy live proofs
+      run: just check
+    - name: Retain QC diagnostics
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: legacy-qc-diagnostics
+        path: |
+          .qc-triage/
+          test-results/
+        include-hidden-files: true
+        if-no-files-found: warn
+    - name: Stop OpenCode proof server
+      if: ${{ always() }}
+      run: |
+        if [[ -f "$RUNNER_TEMP/opencode-serve.pid" ]]; then
+          kill "$(cat "$RUNNER_TEMP/opencode-serve.pid")" 2>/dev/null || true
+        fi
+  opencode-232:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - uses: astral-sh/setup-uv@v5
+    - name: Install pinned OpenCode 2.3.2
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        curl --fail --location --retry 3 -o opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v2.3.2/opencode-linux-x64.tar.gz
+        echo '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0  opencode.tar.gz' | sha256sum -c -
+        tar -xzf opencode.tar.gz
+        echo "OPENCODE_232_BIN=$RUNNER_TEMP/opencode" >> "$GITHUB_ENV"
+    - name: Run pinned API regression and unit tests
+      run: uv run --locked --python 3.13 pytest -m 'not live'
