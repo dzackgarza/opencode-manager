@@ -724,6 +724,16 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
     ) -> tuple[str | None, float] | None:
         if session_state not in {None, "idle"}:
             return None
+        latest = latest_assistant_message(messages)
+        if latest_message_role(messages) == "assistant" and latest is not None and assistant_message_completed(latest):
+            info = latest.get("info")
+            error = info.get("error") if isinstance(info, dict) else None
+            if isinstance(error, dict):
+                data = error.get("data")
+                status = data.get("statusCode") if isinstance(data, dict) else None
+                kind = "APIError" if error.get("name") == "APIError" else "assistant error"
+                detail = f" (HTTP {status})" if isinstance(status, int) and 100 <= status <= 599 else ""
+                raise PromptDeliveryError(f"OpenCode recorded a terminal {kind}{detail} for the latest assistant turn.")
         assistant_message = self._assistant_message_for_wait(messages, wait)
         stable_for = time.monotonic() - stable_since
         if self._can_accept_stable_assistant_without_finish(
