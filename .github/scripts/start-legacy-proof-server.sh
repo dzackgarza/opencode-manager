@@ -5,8 +5,9 @@ mkdir -p "$HOME/.local/share/opencode"
 printf '%s' "$OPENCODE_AUTH_JSON" > "$HOME/.local/share/opencode/auth.json"
 nohup "$RUNNER_TEMP/opencode-legacy/opencode" serve --hostname 127.0.0.1 --port 4097 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 < /dev/null &
 echo "$!" > "$RUNNER_TEMP/opencode-serve.pid"
-for _ in $(seq 1 120); do
-  if curl -fsS "$OPENCODE_BASE_URL/global/health" 2>/dev/null | jq -e '.healthy == true and .version == "1.18.18"' >/dev/null; then
+deadline=$((SECONDS + 120))
+while (( SECONDS < deadline )); do
+  if curl -fsS --connect-timeout 2 --max-time 5 "$OPENCODE_BASE_URL/global/health" 2>/dev/null | jq -e '.healthy == true and .version == "1.18.18"' >/dev/null; then
     exit 0
   fi
   sleep 1

@@ -80,6 +80,7 @@ jobs:
         tar -xzf opencode.tar.gz
         echo "OPENCODE_232_BIN=$RUNNER_TEMP/opencode-v232/opencode" >> "$GITHUB_ENV"
     - name: Start authenticated legacy proof server
+      timeout-minutes: 3
       env:
         OPENCODE_AUTH_JSON: ${{ secrets.OPENCODE_AUTH_JSON }}
       run: bash .github/scripts/start-legacy-proof-server.sh
