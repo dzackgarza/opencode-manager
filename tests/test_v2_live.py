@@ -23,6 +23,8 @@ from opencode_manager.config import SessionContext, session_headers
 from opencode_manager.errors import PromptDeliveryError
 from opencode_manager.v2 import object_payload
 
+from .conftest import LiveRuntime
+
 
 class _EchoProvider(BaseHTTPRequestHandler):
     """Only the model provider is a fixture; OpenCode owns all session state."""
@@ -301,6 +303,9 @@ def test_legacy_busy_state_matches_server(tmp_path: Path, monkeypatch: pytest.Mo
             assert response.json()[session_id]["type"] == "busy"
             with OpenCodeManagerClient() as client:
                 assert client.session_status(session_id) == "busy"
+            runtime = LiveRuntime(str(http.base_url).rstrip("/"), other)
+            with pytest.raises(subprocess.TimeoutExpired, match="OpenCode state: busy"):
+                runtime.run("wait", session_id, timeout=1)
         finally:
             release.set()
 
