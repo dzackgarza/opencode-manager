@@ -53,14 +53,16 @@ class _EchoProvider(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str) -> Iterator[httpx.Client]:
+def _runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str, handler: type[BaseHTTPRequestHandler] = _EchoProvider
+) -> Iterator[httpx.Client]:
     binary = os.environ.get(binary_env)
     if not binary:
         pytest.skip(f"Set {binary_env} to the OpenCode {version} executable.")
     binary = str(Path(binary).resolve())
     assert subprocess.check_output([binary, "--version"], text=True).strip() == version
     password = secrets.token_urlsafe(32)
-    provider = ThreadingHTTPServer(("127.0.0.1", 0), _EchoProvider)
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
     try:
@@ -268,31 +270,30 @@ def test_legacy_opening_turn_uses_agent_model_without_history(legacy_runtime: ht
         http.delete(f"/session/{session_id}").raise_for_status()
 
 
-def test_legacy_busy_state_matches_server(legacy_runtime: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_legacy_busy_state_matches_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     entered = threading.Event()
     release = threading.Event()
-    respond = _EchoProvider.do_POST
 
-    def hold_response(provider: _EchoProvider) -> None:
-        entered.set()
-        assert release.wait(30)
-        respond(provider)
+    class HeldProvider(_EchoProvider):
+        def do_POST(self) -> None:
+            entered.set()
+            assert release.wait(30)
+            super().do_POST()
 
-    monkeypatch.setattr(_EchoProvider, "do_POST", hold_response)
-    http = legacy_runtime
-    response = http.post("/session", json={"title": "Busy state proof"})
-    response.raise_for_status()
-    session_id = response.json()["id"]
-    try:
-        http.post(
-            f"/session/{session_id}/prompt_async",
-            json={"agent": "proof-agent", "model": {"providerID": "proof", "modelID": "echo"}, "parts": [{"type": "text", "text": "status proof"}]},
-        ).raise_for_status()
-        assert entered.wait(25)
-        response = http.get("/session/status")
+    with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18", handler=HeldProvider) as http:
+        response = http.post("/session", json={"title": "Busy state proof"})
         response.raise_for_status()
-        assert response.json()[session_id]["type"] == "busy"
-        with OpenCodeManagerClient() as client:
-            assert client.session_status(session_id) == "busy"
-    finally:
-        release.set()
+        session_id = response.json()["id"]
+        try:
+            http.post(
+                f"/session/{session_id}/prompt_async",
+                json={"agent": "proof-agent", "model": {"providerID": "proof", "modelID": "echo"}, "parts": [{"type": "text", "text": "status proof"}]},
+            ).raise_for_status()
+            assert entered.wait(25)
+            response = http.get("/session/status")
+            response.raise_for_status()
+            assert response.json()[session_id]["type"] == "busy"
+            with OpenCodeManagerClient() as client:
+                assert client.session_status(session_id) == "busy"
+        finally:
+            release.set()
