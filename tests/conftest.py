@@ -11,6 +11,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from opencode_manager.config import SessionContext, session_headers
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 DEFAULT_BASE_URL = os.environ.get("OPENCODE_BASE_URL", "http://127.0.0.1:4097")
@@ -38,21 +40,39 @@ class LiveRuntime:
         return {**os.environ, "OPENCODE_BASE_URL": self.base_url}
 
     def run(self, *args: str, timeout: int = 180) -> CliResult:
-        completed = subprocess.run(
-            ["ocm", *args],
-            cwd=self.workspace_dir,
-            env=self.env(),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        try:
+            completed = subprocess.run(
+                ["ocm", *args],
+                cwd=self.workspace_dir,
+                env=self.env(),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            error.add_note(self._timeout_state(args))
+            raise
         return CliResult(
             args=list(args),
             exit_code=completed.returncode,
             stdout=completed.stdout.strip(),
             stderr=completed.stderr.strip(),
         )
+
+    def _timeout_state(self, args: tuple[str, ...]) -> str:
+        if len(args) < 2 or args[0] not in {"wait", "chat", "final", "delete", "transcript"}:
+            return "OpenCode state: no session ID available"
+        headers = session_headers(SessionContext(directory=str(self.workspace_dir)))
+        try:
+            response = httpx.get(f"{self.base_url}/session/status", headers=headers, timeout=3.0)
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            return f"OpenCode state: unavailable ({type(error).__name__})"
+        entry = payload.get(args[1]) if isinstance(payload, dict) else None
+        state = entry.get("type") if isinstance(entry, dict) else None
+        return f"OpenCode state: {state}" if state in ("busy", "idle", "retry") else "OpenCode state: unreported"
 
     def begin(self, prompt: str) -> str:
         result = self.run("begin-session", prompt, "--agent", PROOF_AGENT, "--json")

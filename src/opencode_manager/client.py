@@ -687,7 +687,7 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         session = self.get_session(session_id)
         updated_at = self._session_updated_at(session)
         messages = self.list_messages(session_id, context=context)
-        session_state = self.session_status(session_id)
+        session_state = self.session_status(session_id, context=context)
         return (
             updated_at,
             messages,
@@ -695,11 +695,12 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             session_state,
         )
 
-    def session_status(self, session_id: str) -> str | None:
+    def session_status(self, session_id: str, *, context: SessionContext | None = None) -> str | None:
         """Return the server-reported session state when available."""
         if (api := self._v2()) is not None:
             return api.status(session_id)
-        response = self._http.get("/session/status")
+        context = context or self.session_context(session_id)
+        response = self._http.get("/session/status", headers=session_headers(context))
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict):
