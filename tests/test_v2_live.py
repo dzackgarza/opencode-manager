@@ -18,7 +18,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from opencode_manager.client import OpenCodeManagerClient, observed_identity
+from opencode_manager.client import OpenCodeManagerClient, SubmissionRequest, WaitConfig, observed_identity
+from opencode_manager.errors import PromptDeliveryError
 from opencode_manager.v2 import object_payload
 
 
@@ -297,3 +298,23 @@ def test_legacy_busy_state_matches_server(tmp_path: Path, monkeypatch: pytest.Mo
                 assert client.session_status(session_id) == "busy"
         finally:
             release.set()
+
+
+def test_legacy_wait_reports_terminal_provider_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class RejectProvider(_EchoProvider):
+        def do_POST(self) -> None:
+            body = json.dumps({"error": {"message": "proof request rejected", "type": "invalid_request_error", "code": "invalid_request_error"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18", handler=RejectProvider):
+        with OpenCodeManagerClient() as client:
+            session_id = str(client.create_session(title="Provider failure proof")["id"])
+            client.submit_prompt_no_wait(session_id, SubmissionRequest(prompt="opening", visibility="chat", agent="proof-agent"))
+            with pytest.raises(PromptDeliveryError, match=r"APIError.*400"):
+                client.wait_until_idle(session_id, timeout_sec=12, wait=WaitConfig(require_new_assistant=True))
+            with pytest.raises(PromptDeliveryError, match=r"APIError.*400"):
+                client.wait_until_idle(session_id, timeout_sec=4)
