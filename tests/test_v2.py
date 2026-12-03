@@ -235,7 +235,7 @@ def test_v2_nonblocking_submission_preserves_wire_contract(mode: SubmissionMode)
         client._http = httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond))
         request = SubmissionRequest(prompt="first", visibility="chat", model="proof/echo#high")
         if mode is SubmissionMode.QUEUED:
-            result = client.submit_prompt("ses_test", request, no_reply=True)
+            result = client.queue_prompt("ses_test", request)
         else:
             result = client.submit_prompt_no_wait("ses_test", request)
     assert result.session_id == "ses_test"

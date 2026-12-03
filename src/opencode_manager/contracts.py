@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlparse
 
+from cyclopts import Parameter
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -40,9 +41,9 @@ def _validate_model_ref(value: str | None) -> str | None:
 
 class OneShotCommand(StrictModel):
     prompt: str
-    agent: str | None = None
-    model: str | None = None
-    transcript: bool = False
+    agent: Annotated[str | None, Field(kw_only=True)] = None
+    model: Annotated[str | None, Field(kw_only=True)] = None
+    transcript: Annotated[bool, Field(kw_only=True)] = False
 
     @field_validator("prompt")
     @classmethod
@@ -62,9 +63,9 @@ class OneShotCommand(StrictModel):
 
 class BeginSessionCommand(StrictModel):
     prompt: str
-    agent: str | None = None
-    model: str | None = None
-    json_output: bool = False
+    agent: Annotated[str | None, Field(kw_only=True)] = None
+    model: Annotated[str | None, Field(kw_only=True)] = None
+    json_output: Annotated[bool, Parameter(name="--json"), Field(kw_only=True)] = False
 
     @field_validator("prompt")
     @classmethod
@@ -85,9 +86,13 @@ class BeginSessionCommand(StrictModel):
 class ContinuedPromptCommand(StrictModel):
     session_id: str = Field(alias="session_id")
     prompt: str
-    system: bool = False
-    no_reply: bool = False
-    json_output: bool = False
+    system: Annotated[
+        bool,
+        Parameter(help="Record an agent-only system message in the transcript. It affects the agent state but is not shown as a user-visible prompt."),
+        Field(kw_only=True),
+    ] = False
+    no_reply: Annotated[bool, Parameter(help="Queue the prompt without resuming the agent turn."), Field(kw_only=True)] = False
+    json_output: Annotated[bool, Parameter(name="--json"), Field(kw_only=True)] = False
 
     @field_validator("session_id")
     @classmethod
@@ -106,8 +111,8 @@ class ContinuedPromptCommand(StrictModel):
 
 class WaitCommand(StrictModel):
     session_id: str = Field(alias="session_id")
-    json_output: bool = False
-    timeout_sec: float = 180.0
+    json_output: Annotated[bool, Parameter(name="--json"), Field(kw_only=True)] = False
+    timeout_sec: Annotated[float, Parameter(parse=False), Field(kw_only=True)] = 180.0
 
     @field_validator("session_id")
     @classmethod
@@ -124,9 +129,9 @@ class WaitCommand(StrictModel):
 
 class TranscriptCommand(StrictModel):
     session_id: str = Field(alias="session_id")
-    json_output: bool = False
-    output: str | None = None
-    tee_temp: bool = False
+    json_output: Annotated[bool, Parameter(name="--json"), Field(kw_only=True)] = False
+    output: Annotated[str | None, Field(kw_only=True)] = None
+    tee_temp: Annotated[bool, Field(kw_only=True)] = False
 
     @field_validator("session_id")
     @classmethod
@@ -148,7 +153,7 @@ class TranscriptCommand(StrictModel):
 class FinalCommand(StrictModel):
     session_id: str = Field(alias="session_id")
     prompt: str
-    transcript: bool = False
+    transcript: Annotated[bool, Field(kw_only=True)] = False
 
     @field_validator("session_id")
     @classmethod
@@ -171,9 +176,9 @@ class DeleteCommand(StrictModel):
 
 
 class DoctorCommand(StrictModel):
-    json_output: bool = False
-    skip_server_check: bool = False
-    timeout_sec: float = 5.0
+    json_output: Annotated[bool, Parameter(name="--json"), Field(kw_only=True)] = False
+    skip_server_check: Annotated[bool, Field(kw_only=True)] = False
+    timeout_sec: Annotated[float, Parameter(parse=False), Field(kw_only=True)] = 5.0
 
     @field_validator("timeout_sec")
     @classmethod
@@ -209,10 +214,10 @@ class DoctorReport(StrictModel):
 
 class TranscriptRenderCommand(StrictModel):
     session_id: str | None = None
-    input_path: str | None = None
-    json_output: bool = False
-    output: str | None = None
-    tee_temp: bool = False
+    input_path: Annotated[str | None, Parameter(name="--input"), Field(kw_only=True)] = None
+    json_output: Annotated[bool, Parameter(name="--json"), Field(kw_only=True)] = False
+    output: Annotated[str | None, Field(kw_only=True)] = None
+    tee_temp: Annotated[bool, Field(kw_only=True)] = False
 
     @field_validator("session_id")
     @classmethod

@@ -28,25 +28,10 @@ def _write_stderr_line(value: str) -> None:
 
 
 @app.default
-def render(
-    session_id: str | None = None,
-    *,
-    input_path: Annotated[str | None, Parameter(name="--input")] = None,
-    json: bool = False,
-    output: str | None = None,
-    tee_temp: bool = False,
-) -> None:
+def render(command: Annotated[TranscriptRenderCommand | None, Parameter(name="*")] = None) -> None:
     """Render a live session transcript or a saved export file."""
-    command = TranscriptRenderCommand.model_validate(
-        {
-            "session_id": session_id,
-            "input_path": input_path,
-            "json_output": json,
-            "output": output,
-            "tee_temp": tee_temp,
-        }
-    )
-
+    if command is None:
+        raise OpxError("Provide exactly one of <session-id> or --input.")
     if command.session_id is not None:
         with OpenCodeManagerClient() as client:
             exported = client.transcript_export(command.session_id)

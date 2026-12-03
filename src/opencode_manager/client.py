@@ -393,21 +393,19 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
         if visibility not in {"chat", "system"}:
             raise PromptDeliveryError(f"Unsupported prompt visibility: {visibility}")
 
-    def submit_prompt(
-        self,
-        session_id: str,
-        request: SubmissionRequest,
-        *,
-        no_reply: bool = False,
-    ) -> PromptResult:
-        """Submit a workflow prompt and verify the intended transport semantics."""
-        mode = SubmissionMode.QUEUED if no_reply else SubmissionMode.CONTINUED
+    def submit_prompt(self, session_id: str, request: SubmissionRequest) -> PromptResult:
+        """Continue a session and verify its assistant response."""
         if (api := self._v2()) is not None:
-            return self._submit_v2(api, session_id, request, mode=mode)
-        submission = self._prepare_submission(session_id, request, mode=mode)
-        if no_reply:
-            return self._queue_prompt(session_id, submission)
+            return self._submit_v2(api, session_id, request, mode=SubmissionMode.CONTINUED)
+        submission = self._prepare_submission(session_id, request, mode=SubmissionMode.CONTINUED)
         return self._continue_prompt(session_id, submission)
+
+    def queue_prompt(self, session_id: str, request: SubmissionRequest) -> PromptResult:
+        """Record a prompt without resuming the session."""
+        if (api := self._v2()) is not None:
+            return self._submit_v2(api, session_id, request, mode=SubmissionMode.QUEUED)
+        submission = self._prepare_submission(session_id, request, mode=SubmissionMode.QUEUED)
+        return self._queue_prompt(session_id, submission)
 
     def wait_until_idle(
         self,
