@@ -10,6 +10,7 @@ fi
 umask 077
 mkdir -p "$HOME/.local/share/opencode"
 printf '%s' "$OPENCODE_AUTH_JSON" > "$HOME/.local/share/opencode/auth.json"
+unset OPENCODE_AUTH_JSON
 nohup "$RUNNER_TEMP/opencode-legacy/opencode" serve --hostname 127.0.0.1 --port 4097 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 < /dev/null &
 echo "$!" > "$RUNNER_TEMP/opencode-serve.pid"
 deadline=$((SECONDS + 120))

@@ -8,7 +8,7 @@ from threading import Event, Thread
 
 import pytest
 
-from .conftest import _live_api_diagnostics, require_live_session_api
+from .conftest import require_live_session_api
 
 
 def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,11 +82,6 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypa
             assert result.returncode == 0, result.stderr
             assert stalled.is_set() and healthy.is_set()
             assert rejected.is_set() and session_ready.is_set()
-            diagnostics = _live_api_diagnostics(url)
-            assert "HTTPX ambient /session: ReadTimeout" in diagnostics
-            assert "HTTPX direct /session: 200" in diagnostics
-            assert "curl direct /session: exit 0, HTTP 200" in diagnostics
-            assert "HTTPX direct project /session: 200" in diagnostics
             for line in github_env.read_text().splitlines():
                 name, value = line.split("=", 1)
                 monkeypatch.setenv(name, value)

@@ -79,16 +79,26 @@ jobs:
         echo '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0  opencode.tar.gz' | sha256sum -c -
         tar -xzf opencode.tar.gz
         echo "OPENCODE_232_BIN=$RUNNER_TEMP/opencode-v232/opencode" >> "$GITHUB_ENV"
-    - name: Start authenticated legacy proof server
-      timeout-minutes: 3
+    - name: Run checks with the authenticated legacy proof server
       env:
         OPENCODE_AUTH_JSON: ${{ secrets.OPENCODE_AUTH_JSON }}
-      run: bash .github/scripts/start-legacy-proof-server.sh
-    - name: Verify connected legacy proof model
-      timeout-minutes: 2
-      run: bash .github/scripts/check-legacy-proof-provider.sh
-    - name: Run checks and legacy live proofs
-      run: just check
+      run: |
+        set -euo pipefail
+        trap 'if [[ -f "$RUNNER_TEMP/opencode-serve.pid" ]]; then kill "$(cat "$RUNNER_TEMP/opencode-serve.pid")" 2>/dev/null || true; fi' EXIT
+        export no_proxy="${no_proxy:-${NO_PROXY:-}},127.0.0.1,localhost,::1"
+        export NO_PROXY="$no_proxy"
+        bash .github/scripts/start-legacy-proof-server.sh
+        unset OPENCODE_AUTH_JSON
+        bash .github/scripts/check-legacy-proof-provider.sh
+        curl --noproxy '*' -fsS --connect-timeout 2 --max-time 5 "$OPENCODE_BASE_URL/global/health" | jq -e '.healthy == true and .version == "1.18.18"' >/dev/null
+        if just check; then
+          exit 0
+        else
+          result=$?
+          ps -o stat= -p "$(cat "$RUNNER_TEMP/opencode-serve.pid")" || true
+          curl --noproxy '*' --silent --output /dev/null --write-out 'Post-QC health: HTTP %{http_code}\n' --connect-timeout 2 --max-time 5 "$OPENCODE_BASE_URL/global/health" || true
+          exit "$result"
+        fi
     - name: Retain QC diagnostics
       if: ${{ always() }}
       uses: actions/upload-artifact@v4
@@ -99,12 +109,6 @@ jobs:
           test-results/
         include-hidden-files: true
         if-no-files-found: warn
-    - name: Stop OpenCode proof server
-      if: ${{ always() }}
-      run: |
-        if [[ -f "$RUNNER_TEMP/opencode-serve.pid" ]]; then
-          kill "$(cat "$RUNNER_TEMP/opencode-serve.pid")" 2>/dev/null || true
-        fi
   opencode-232:
     runs-on: ubuntu-latest
     permissions:
