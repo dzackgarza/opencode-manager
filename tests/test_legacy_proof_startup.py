@@ -6,13 +6,24 @@ from pathlib import Path
 from threading import Event, Thread
 
 
-def test_legacy_startup_retries_stalled_health_response(tmp_path: Path) -> None:
+def test_legacy_startup_requires_health_and_session_api(tmp_path: Path) -> None:
     stalled = Event()
     release = Event()
     healthy = Event()
+    rejected = Event()
+    session_ready = Event()
 
     class HealthHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == "/session":
+                assert self.headers["Accept"] == "application/json"
+                if rejected.is_set():
+                    self._respond(b"[]")
+                    session_ready.set()
+                else:
+                    self._respond(b'{}')
+                    rejected.set()
+                return
             if self.path != "/global/health":
                 self.send_error(404)
                 return
@@ -20,13 +31,15 @@ def test_legacy_startup_retries_stalled_health_response(tmp_path: Path) -> None:
                 stalled.set()
                 release.wait()
                 return
-            body = b'{"healthy":true,"version":"1.18.18"}'
+            self._respond(b'{"healthy":true,"version":"1.18.18"}')
+            healthy.set()
+
+        def _respond(self, body: bytes) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            healthy.set()
 
     legacy = tmp_path / "opencode-legacy" / "opencode"
     legacy.parent.mkdir()
@@ -50,11 +63,12 @@ def test_legacy_startup_retries_stalled_health_response(tmp_path: Path) -> None:
                 },
                 capture_output=True,
                 text=True,
-                timeout=12,
+                timeout=20,
                 check=False,
             )
             assert result.returncode == 0, result.stderr
             assert stalled.is_set() and healthy.is_set()
+            assert rejected.is_set() and session_ready.is_set()
         finally:
             release.set()
             server.shutdown()
