@@ -1,12 +1,17 @@
 import os
 import signal
+import socket
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 
+import pytest
 
-def test_legacy_startup_requires_health_and_session_api(tmp_path: Path) -> None:
+from .conftest import require_live_session_api
+
+
+def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stalled = Event()
     release = Event()
     healthy = Event()
@@ -46,8 +51,16 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path) -> None:
     legacy.write_text("#!/bin/sh\nexec sleep 60\n")
     legacy.chmod(0o700)
     pid_file = tmp_path / "opencode-serve.pid"
+    github_env = tmp_path / "github-env"
+    github_env.touch()
     script = Path(__file__).resolve().parents[1] / ".github/scripts/start-legacy-proof-server.sh"
-    with ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler) as server, socket.socket() as proxy:
+        proxy.bind(("127.0.0.1", 0))
+        proxy.listen()
+        for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.getsockname()[1]}")
+        url = f"http://127.0.0.1:{server.server_port}"
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -58,8 +71,8 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path) -> None:
                     "HOME": str(tmp_path),
                     "RUNNER_TEMP": str(tmp_path),
                     "OPENCODE_AUTH_JSON": "{}",
-                    "OPENCODE_BASE_URL": f"http://127.0.0.1:{server.server_port}",
-                    "NO_PROXY": "127.0.0.1",
+                    "OPENCODE_BASE_URL": url,
+                    "GITHUB_ENV": str(github_env),
                 },
                 capture_output=True,
                 text=True,
@@ -69,6 +82,10 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path) -> None:
             assert result.returncode == 0, result.stderr
             assert stalled.is_set() and healthy.is_set()
             assert rejected.is_set() and session_ready.is_set()
+            for line in github_env.read_text().splitlines():
+                name, value = line.split("=", 1)
+                monkeypatch.setenv(name, value)
+            require_live_session_api(url)
         finally:
             release.set()
             server.shutdown()
