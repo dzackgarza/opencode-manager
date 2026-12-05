@@ -260,6 +260,31 @@ def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:
         http.delete(path).raise_for_status()
 
 
+def test_legacy_proof_provider_requires_connected_configured_model(legacy_runtime: httpx.Client, tmp_path: Path) -> None:
+    script = Path(__file__).resolve().parents[1] / ".github/scripts/check-legacy-proof-provider.sh"
+    config = json.loads(Path("opencode.json").read_text())
+    agent = config["default_agent"]
+    selected = tmp_path / "selected-proof.json"
+    for model, expected_status, expected_message in (
+        ("proof/echo", 0, "available on a connected provider"),
+        ("proof/missing", 1, "unavailable on the connected provider"),
+        ("unconnected/echo", 1, "not connected"),
+    ):
+        config["agent"][agent]["model"] = model
+        selected.write_text(json.dumps(config))
+        result = subprocess.run(
+            ["bash", str(script), str(selected)],
+            capture_output=True,
+            text=True,
+            timeout=70,
+            check=False,
+        )
+        assert result.returncode == expected_status, result.stderr
+        assert expected_message in result.stdout + result.stderr
+        assert "apiKey" not in result.stdout + result.stderr
+        assert str(legacy_runtime.base_url).startswith("http://127.0.0.1:")
+
+
 def test_legacy_opening_turn_uses_agent_model_without_history(legacy_runtime: httpx.Client) -> None:
     http = legacy_runtime
     result = json.loads(_cli("begin-session", "opening", "--agent", "proof-agent", "--json"))
