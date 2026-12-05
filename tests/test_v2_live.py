@@ -59,7 +59,13 @@ class _EchoProvider(BaseHTTPRequestHandler):
 
 @contextmanager
 def _runtime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str, handler: type[BaseHTTPRequestHandler] = _EchoProvider, database: Path | None = None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    binary_env: str,
+    version: str,
+    handler: type[BaseHTTPRequestHandler] = _EchoProvider,
+    database: Path | None = None,
 ) -> Iterator[httpx.Client]:
     binary = os.environ.get(binary_env)
     if not binary:
@@ -337,9 +343,7 @@ def test_legacy_wait_reports_terminal_provider_failure(tmp_path: Path, monkeypat
             assert "proof request rejected" not in diagnostic
 
 
-@pytest.mark.parametrize(("binary_env", "version"), [("OPENCODE_232_BIN", "opencode v2.3.2"), ("OPENCODE_LEGACY_BIN", "1.18.18")])
-def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str) -> None:
-    database = tmp_path / "custom.sqlite"
+def _persist_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str, database: Path) -> tuple[str, object, str]:
     with _runtime(tmp_path, monkeypatch, binary_env=binary_env, version=version, database=database) as http:
         if version == "1.18.18":
             session_id = json.loads(_cli("begin-session", "persist me", "--agent", "proof-agent", "--json"))["sessionID"]
@@ -370,6 +374,13 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
     assert database.is_file()
     with pytest.raises(httpx.ConnectError):
         httpx.get(server_url, timeout=1, trust_env=False)
+    return session_id, expected, server_url
+
+
+@pytest.mark.parametrize(("binary_env", "version"), [("OPENCODE_232_BIN", "opencode v2.3.2"), ("OPENCODE_LEGACY_BIN", "1.18.18")])
+def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str) -> None:
+    database = tmp_path / "custom.sqlite"
+    session_id, expected, server_url = _persist_transcript(tmp_path, monkeypatch, binary_env, version, database)
 
     executable = Path(os.environ[binary_env]).resolve()
     bin_dir = tmp_path / "bin"
@@ -377,8 +388,7 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
     pid_file = tmp_path / "server-pids"
     wrapper = bin_dir / "opencode"
     wrapper.write_text(
-        f"#!/bin/sh\nif [ \"$1\" = serve ]; then echo \"$$ $5\" >> {shlex.quote(str(pid_file))}; fi\n"
-        f"exec {shlex.quote(str(executable))} \"$@\"\n",
+        f'#!/bin/sh\nif [ "$1" = serve ]; then echo "$$ $5" >> {shlex.quote(str(pid_file))}; fi\nexec {shlex.quote(str(executable))} "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o700)
@@ -387,8 +397,8 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
         env[key] = str(tmp_path / key.lower())
     args = [sys.executable, "-m", "opencode_manager.cli", "transcript", session_id, "--json"]
 
-    def run(*extra: str, environment: dict[str, str] = env) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([*args, *extra], env=environment, text=True, capture_output=True, timeout=60, check=False)
+    def run(*extra: str, environment: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([*args, *extra], env=env if environment is None else environment, text=True, capture_output=True, timeout=60, check=False)
 
     def assert_reaped(count: int) -> None:
         launches = [tuple(map(int, line.split())) for line in pid_file.read_text().splitlines()]
@@ -401,9 +411,10 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
     with socket.socket() as unrelated:
         unrelated.bind(("127.0.0.1", 0))
         unrelated.listen()
-        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first, subprocess.Popen(
-            args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        ) as second:
+        with (
+            subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first,
+            subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as second,
+        ):
             first_out, first_err = first.communicate(timeout=60)
             second_out, second_err = second.communicate(timeout=60)
             assert first.returncode == 0, first_err
@@ -424,7 +435,11 @@ cli.main()
 """
         retry = subprocess.run(
             [sys.executable, "-c", collision, str(unrelated.getsockname()[1]), "transcript", session_id, "--json"],
-            env=env, text=True, capture_output=True, timeout=60, check=False,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
         )
         assert retry.returncode == 0, retry.stderr
         assert json.loads(retry.stdout) == expected
@@ -435,7 +450,11 @@ cli.main()
 
     standalone = subprocess.run(
         [sys.executable, "-m", "opencode_manager.transcript_cli", session_id, "--json"],
-        env=env, text=True, capture_output=True, timeout=60, check=False,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
     )
     assert standalone.returncode == 0, standalone.stderr
     assert json.loads(standalone.stdout) == expected
@@ -452,7 +471,11 @@ cli.main()
 """
     failed = subprocess.run(
         [sys.executable, "-c", render_failure, "transcript", session_id, "--json"],
-        env=env, text=True, capture_output=True, timeout=60, check=False,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
     )
     assert failed.returncode != 0
     assert "injected render failure" in failed.stderr

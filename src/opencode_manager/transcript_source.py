@@ -28,7 +28,7 @@ _BIND_ATTEMPTS = 3
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+        port = int(sock.getsockname()[1])
         if port == httpx.URL(DEFAULT_BASE_URL).port:
             raise OpxError("OS allocated the reserved OpenCode service port.")
         return port
@@ -43,6 +43,50 @@ def _port_in_use(port: int) -> bool:
                 raise
             return True
     return False
+
+
+@contextmanager
+def _owned_process(port: int, env: dict[str, str], log_path: Path) -> Iterator[subprocess.Popen[bytes]]:
+    with log_path.open("wb") as log:
+        try:
+            proc = subprocess.Popen(
+                ["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as exc:
+            raise OpxError(f"Cannot start a temporary OpenCode server: {exc}") from exc
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def _await_listening(proc: subprocess.Popen[bytes], port: int, url: str, log_path: Path) -> bool:
+    """Return false only for a detected bind collision; never accept another server."""
+    deadline = time.monotonic() + _STARTUP_TIMEOUT
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            if _port_in_use(port):
+                return False
+            raise OpxError(f"Temporary OpenCode server exited during startup (status {proc.returncode}).")
+        match = _LISTENING.search(log_path.read_bytes())
+        if match is not None:
+            if match.group(1).decode("ascii") != url:
+                raise OpxError("Temporary OpenCode server announced an unexpected listening address.")
+            return True
+        try:
+            proc.wait(timeout=0.05)
+        except subprocess.TimeoutExpired:
+            pass
+    raise OpxError("Temporary OpenCode server did not announce a listening address within 45 seconds.")
 
 
 @contextmanager
@@ -62,40 +106,10 @@ def _temporary_server() -> Iterator[tuple[str, httpx.BasicAuth]]:
         for _ in range(_BIND_ATTEMPTS):
             port = _free_port()
             url = f"http://127.0.0.1:{port}"
-            with log_path.open("wb") as log:
-                try:
-                    proc = subprocess.Popen(
-                        ["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port)],
-                        env=env,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                    )
-                except OSError as exc:
-                    raise OpxError(f"Cannot start a temporary OpenCode server: {exc}") from exc
-                try:
-                    deadline = time.monotonic() + _STARTUP_TIMEOUT
-                    while time.monotonic() < deadline:
-                        if proc.poll() is not None:
-                            if _port_in_use(port):
-                                break
-                            raise OpxError(f"Temporary OpenCode server exited during startup (status {proc.returncode}).")
-                        match = _LISTENING.search(log_path.read_bytes())
-                        if match is not None:
-                            if match.group(1).decode("ascii") != url:
-                                raise OpxError("Temporary OpenCode server announced an unexpected listening address.")
-                            yield url, httpx.BasicAuth("opencode", password)
-                            return
-                        time.sleep(0.05)
-                    else:
-                        raise OpxError("Temporary OpenCode server did not announce a listening address within 45 seconds.")
-                finally:
-                    if proc.poll() is None:
-                        proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
+            with _owned_process(port, env, log_path) as proc:
+                if _await_listening(proc, port, url, log_path):
+                    yield url, httpx.BasicAuth("opencode", password)
+                    return
         raise OpxError("Could not allocate an unused port for a temporary OpenCode server.")
 
 
