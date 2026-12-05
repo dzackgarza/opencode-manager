@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from opencode_manager.config import SessionContext, session_headers
-from opencode_manager.v2 import data_object
+from opencode_manager.v2 import SessionAPI
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -169,9 +169,8 @@ class LiveRuntime:
 
 
 def require_live_session_api(url: str) -> None:
-    response = httpx.get(f"{url}/api/session/active", headers=session_headers(None, accept="application/json"), timeout=5.0)
-    assert response.status_code == 200, f"expected live OpenCode session API at {url}"
-    data_object(response)
+    with httpx.Client(base_url=url, headers=session_headers(None), timeout=5.0) as http:
+        assert not SessionAPI.detect(http), f"expected live legacy OpenCode session API at {url}"
 
 
 @pytest.fixture(autouse=True)

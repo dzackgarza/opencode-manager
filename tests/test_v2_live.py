@@ -22,7 +22,7 @@ import pytest
 from opencode_manager.client import OpenCodeManagerClient, SubmissionRequest, WaitConfig, observed_identity
 from opencode_manager.config import SessionContext, session_headers
 from opencode_manager.errors import OpxError, PromptDeliveryError
-from opencode_manager.v2 import object_payload
+from opencode_manager.v2 import SessionAPI, object_payload
 
 from .conftest import LiveRuntime, require_live_session_api
 
@@ -215,15 +215,21 @@ def test_legacy_doctor_proves_api_reachability_without_web_ui(tmp_path: Path, mo
             except httpx.TransportError:
                 ui = None
             assert ui is None or ui.status_code != 200
-            before = http.get("/api/session/active").json()
-            assert isinstance(before["data"], dict)
+            before = http.get("/session").json()
+            assert isinstance(before, list)
+
+            def forbid_transitional_route(request: httpx.Request) -> None:
+                assert request.url.path != "/api/session/active"
+
+            http.event_hooks["request"].append(forbid_transitional_route)
+            assert not SessionAPI.detect(http)
             require_live_session_api(str(http.base_url).rstrip("/"))
             report = json.loads(_cli("doctor", "--json"))
             checks = {check["name"]: check for check in report["checks"]}
             assert checks["server_app"]["ok"] is True
-            assert "/api/session/active" in checks["server_app"]["detail"]
+            assert "/session returned valid session data." == checks["server_app"]["detail"]
             assert checks["server_health"]["ok"] is True
-            assert http.get("/api/session/active").json() == before
+            assert http.get("/session").json() == before
 
 
 def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:

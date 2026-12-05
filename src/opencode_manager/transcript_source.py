@@ -123,7 +123,7 @@ def fetch_transcript(session_id: str) -> JsonDict:
         with OpenCodeManagerClient(local_url=DEFAULT_BASE_URL) as client:
             return client.transcript_export(session_id)
     except httpx.ConnectError as exc:
-        if exc.request.url != httpx.URL(f"{DEFAULT_BASE_URL}/api/session/active"):
+        if exc.request.url != httpx.URL(f"{DEFAULT_BASE_URL}/session"):
             raise
 
     with _temporary_server() as (url, auth):
