@@ -21,7 +21,7 @@
         "todowrite": "deny",
         "skill": "deny"
       },
-      "model": "github-copilot/gpt-4.1"
+      "model": "github-copilot/gpt-6-luna"
     }
   },
   "plugin": [],
