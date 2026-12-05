@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from opencode_manager.config import SessionContext, session_headers
+from opencode_manager.v2 import SessionAPI
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -167,14 +168,16 @@ class LiveRuntime:
         )
 
 
+def require_live_session_api(url: str) -> None:
+    with httpx.Client(base_url=url, headers=session_headers(None), timeout=5.0) as http:
+        assert not SessionAPI.detect(http), f"expected live legacy OpenCode session API at {url}"
+
+
 @pytest.fixture(autouse=True)
 def ensure_live_server_for_live_tests(request: pytest.FixtureRequest) -> None:
     if request.node.get_closest_marker("live") is None:
         return
-    response = httpx.get(f"{DEFAULT_BASE_URL}/app", timeout=5.0)
-    assert response.status_code == 200, (
-        f"expected live OpenCode server at {DEFAULT_BASE_URL}; run this suite through the managed CI proof workflow or export OPENCODE_BASE_URL before invoking pytest directly"
-    )
+    require_live_session_api(DEFAULT_BASE_URL)
     project_config = ROOT / "opencode.json"
     assert project_config.is_file(), (
         f"expected repo-local OpenCode config at {project_config}; run the live suite from the repository root so standard project config discovery applies"

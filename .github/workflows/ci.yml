@@ -84,6 +84,9 @@ jobs:
       env:
         OPENCODE_AUTH_JSON: ${{ secrets.OPENCODE_AUTH_JSON }}
       run: bash .github/scripts/start-legacy-proof-server.sh
+    - name: Verify connected legacy proof model
+      timeout-minutes: 2
+      run: bash .github/scripts/check-legacy-proof-provider.sh
     - name: Run checks and legacy live proofs
       run: just check
     - name: Retain QC diagnostics

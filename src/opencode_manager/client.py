@@ -260,13 +260,15 @@ def _merge_system_prompts(existing: list[str], prompt_system: str | None) -> str
 class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
     """Mixed SDK + raw HTTP client for the workflow CLI."""
 
-    def __init__(self, *, timeout: float = 180.0) -> None:
-        self._base_url = base_url()
+    def __init__(self, *, timeout: float = 180.0, local_url: str | None = None, auth: httpx.Auth | None = None) -> None:
+        self._base_url = local_url if local_url is not None else base_url()
         self._http = httpx.Client(
             base_url=self._base_url,
-            headers=auth_headers(),
+            headers=auth_headers() if auth is None else {},
+            auth=auth,
             timeout=timeout,
-            follow_redirects=True,
+            follow_redirects=local_url is None,
+            trust_env=local_url is None,
         )
         self._sdk = Opencode(base_url=self._base_url, timeout=timeout, max_retries=0)
         self._v2_detected: bool | None = None

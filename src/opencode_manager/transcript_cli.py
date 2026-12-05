@@ -11,10 +11,10 @@ from typing import Annotated
 
 from cyclopts import App, Parameter
 
-from .client import OpenCodeManagerClient
 from .contracts import TranscriptRenderCommand
 from .errors import OpxError
 from .transcript import load_transcript_export, render_transcript_json, render_transcript_markdown
+from .transcript_source import fetch_transcript
 
 app = App(name="opencode-transcript", help="Render a live or saved OpenCode transcript.")
 
@@ -33,8 +33,7 @@ def render(command: Annotated[TranscriptRenderCommand | None, Parameter(name="*"
     if command is None:
         raise OpxError("Provide exactly one of <session-id> or --input.")
     if command.session_id is not None:
-        with OpenCodeManagerClient() as client:
-            exported = client.transcript_export(command.session_id)
+        exported = fetch_transcript(command.session_id)
     else:
         if command.input_path is None:
             raise OpxError("Input path must be provided when session ID is missing.")

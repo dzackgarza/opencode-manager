@@ -107,25 +107,18 @@ class SessionAPI:
 
     @staticmethod
     def detect(http: httpx.Client) -> bool:
-
-        response = http.get("/api/session/active", headers={"Accept": "application/json"})
-        if response.status_code == 404:
-            return False
-        response.raise_for_status()
-        content_type = response.headers.get("content-type")
-        if content_type is not None and content_type.startswith("text/html"):
-            return False
-        data_object(response)
         legacy = http.get("/session", headers={"Accept": "application/json"})
-        if legacy.status_code == 404:
-            return True
-        legacy.raise_for_status()
-        content_type = legacy.headers.get("content-type")
-        if content_type is not None and content_type.startswith("text/html"):
-            return True
-        if isinstance(legacy.json(), list):
-            return False
-        raise PromptDeliveryError("Legacy session probe returned neither a session array nor UI.")
+        if legacy.status_code != 404:
+            legacy.raise_for_status()
+            if not legacy.headers.get("content-type", "").startswith("text/html"):
+                try:
+                    if isinstance(legacy.json(), list):
+                        return False
+                except ValueError as exc:
+                    raise PromptDeliveryError("Legacy session probe returned invalid JSON.") from exc
+                raise PromptDeliveryError("Legacy session probe returned neither a session array nor UI.")
+        data_object(http.get("/api/session/active", headers={"Accept": "application/json"}))
+        return True
 
     def session(self, session_id: str) -> JsonDict:
         response = self.http.get(f"/api/session/{session_id}")
