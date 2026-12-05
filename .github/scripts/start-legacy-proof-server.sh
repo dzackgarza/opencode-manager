@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${OPENCODE_AUTH_JSON:?Missing required secret OPENCODE_AUTH_JSON for live OpenCode proofs}"
+loopback_bypass=${no_proxy:-${NO_PROXY:-}}
+loopback_bypass=${loopback_bypass:+$loopback_bypass,}127.0.0.1,localhost,::1
+export NO_PROXY="$loopback_bypass" no_proxy="$loopback_bypass"
+if [[ -n ${GITHUB_ENV:-} ]]; then
+  printf 'NO_PROXY=%s\nno_proxy=%s\n' "$NO_PROXY" "$no_proxy" >> "$GITHUB_ENV"
+fi
 umask 077
 mkdir -p "$HOME/.local/share/opencode"
 printf '%s' "$OPENCODE_AUTH_JSON" > "$HOME/.local/share/opencode/auth.json"
