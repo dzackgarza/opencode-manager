@@ -334,11 +334,11 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             api.delete(session_id)
             return
         context = context or self.session_context(session_id)
-        self._sdk.session.delete(
-            session_id,
-            extra_headers=session_headers(context),
-            extra_query={"directory": context.directory} if context.directory else None,
-        )
+        headers = session_headers(context)
+        query = {"directory": context.directory} if context.directory else None
+        if self._sdk.session.abort(session_id, extra_headers=headers, extra_query=query) is not True:
+            raise PromptDeliveryError(f"OpenCode did not confirm cancellation of session {session_id}.")
+        self._sdk.session.delete(session_id, extra_headers=headers, extra_query=query)
 
     def list_messages(self, session_id: str, *, context: SessionContext | None = None) -> list[JsonDict]:
         """Load the full message transcript for a session."""
