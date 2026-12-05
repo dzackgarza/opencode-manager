@@ -39,6 +39,7 @@ from .contracts import (
 from .errors import OpxError
 from .transcript import RenderOptions, render_transcript_json, render_transcript_markdown
 from .transcript_source import fetch_transcript
+from .v2 import data_object
 
 app = App(
     name="ocm",
@@ -165,12 +166,14 @@ def _server_checks(command: DoctorCommand, resolved_base_url: str) -> list[Docto
         timeout=command.timeout_sec,
         follow_redirects=True,
     ) as client:
-        for name, path in (("server_app", "/app"), ("server_health", "/global/health")):
+        for name, path in (("server_app", "/api/session/active"), ("server_health", "/global/health")):
             try:
-                response = client.get(path)
+                response = client.get(path, headers={"Accept": "application/json"})
+                if name == "server_app":
+                    data_object(response)
                 ok = response.status_code == 200
                 detail = f"{path} returned {response.status_code}."
-            except httpx.HTTPError as exc:
+            except (httpx.HTTPError, OpxError) as exc:
                 ok = False
                 detail = f"{path} failed: {exc}"
             checks.append(DoctorCheck(name=name, ok=ok, detail=detail))

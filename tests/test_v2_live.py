@@ -24,7 +24,7 @@ from opencode_manager.config import SessionContext, session_headers
 from opencode_manager.errors import OpxError, PromptDeliveryError
 from opencode_manager.v2 import object_payload
 
-from .conftest import LiveRuntime
+from .conftest import LiveRuntime, require_live_session_api
 
 
 class _EchoProvider(BaseHTTPRequestHandler):
@@ -66,6 +66,7 @@ def _runtime(
     version: str,
     handler: type[BaseHTTPRequestHandler] = _EchoProvider,
     database: Path | None = None,
+    unavailable_ui_proxy: str | None = None,
 ) -> Iterator[httpx.Client]:
     binary = os.environ.get(binary_env)
     if not binary:
@@ -121,6 +122,8 @@ def _runtime(
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         env = {"PATH": os.environ["PATH"]}
+        if unavailable_ui_proxy is not None:
+            env.update({"OPENCODE_DISABLE_EMBEDDED_WEB_UI": "true", "HTTPS_PROXY": unavailable_ui_proxy, "HTTP_PROXY": unavailable_ui_proxy, "NO_PROXY": "127.0.0.1"})
         if database is not None:
             env["OPENCODE_DB"] = str(database)
         if version != "1.18.18":
@@ -200,6 +203,27 @@ def _cli(*args: str) -> str:
     )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout
+
+
+def test_legacy_doctor_proves_api_reachability_without_web_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with socket.socket() as unavailable_proxy:
+        unavailable_proxy.bind(("127.0.0.1", 0))
+        proxy_url = f"http://127.0.0.1:{unavailable_proxy.getsockname()[1]}"
+        with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18", unavailable_ui_proxy=proxy_url) as http:
+            try:
+                ui = http.get("/app", timeout=3)
+            except httpx.TransportError:
+                ui = None
+            assert ui is None or ui.status_code != 200
+            before = http.get("/api/session/active").json()
+            assert isinstance(before["data"], dict)
+            require_live_session_api(str(http.base_url).rstrip("/"))
+            report = json.loads(_cli("doctor", "--json"))
+            checks = {check["name"]: check for check in report["checks"]}
+            assert checks["server_app"]["ok"] is True
+            assert "/api/session/active" in checks["server_app"]["detail"]
+            assert checks["server_health"]["ok"] is True
+            assert http.get("/api/session/active").json() == before
 
 
 def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:

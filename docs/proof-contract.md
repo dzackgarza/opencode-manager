@@ -14,7 +14,7 @@ Its purpose is operational, not cosmetic: it provides a minimal command surface 
 - `chat --system --no-reply <session-id> <prompt>` queues an idle system message first; the next real continued turn must carry that queued system prompt into `/message`.
 - `final <session-id> <prompt>` completes the last turn and deletes the session.
 - `transcript <session-id>` renders real session exports, not fabricated fixtures; on an unavailable implicit local endpoint it may read the selected persisted store through an invocation-owned temporary server. It never redirects an explicitly configured endpoint to a local store.
-- `doctor` verifies config resolution under the normal global-plus-project precedence, reports the resolved proof workspace, and optionally checks server reachability without mutating session state.
+- `doctor` verifies config resolution under the normal global-plus-project precedence, reports the resolved proof workspace, and optionally checks server reachability without mutating session state. The `server_app` check verifies the JSON session API, not the optional browser UI: OpenCode can serve the latter through a separate upstream web service.
 
 ## Proof Witnesses
 
