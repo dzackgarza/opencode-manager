@@ -110,7 +110,8 @@ class SessionAPI:
         legacy = http.get("/session", headers={"Accept": "application/json"})
         if legacy.status_code != 404:
             legacy.raise_for_status()
-            if not legacy.headers.get("content-type", "").startswith("text/html"):
+            content_type = legacy.headers.get("content-type")
+            if content_type is None or content_type.split(";", 1)[0].strip().lower() != "text/html":
                 try:
                     if isinstance(legacy.json(), list):
                         return False

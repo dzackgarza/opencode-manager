@@ -16,10 +16,14 @@ def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() 
         httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "Text/HTML; charset=UTF-8"}),
         httpx.Response(404),
     ):
-        with httpx.Client(
-            base_url="http://test",
-            transport=httpx.MockTransport(lambda request, response=response: httpx.Response(200, json={"data": {}}) if request.url.path == "/api/session/active" else response),
-        ) as http:
+
+        def respond(request: httpx.Request, response: httpx.Response = response) -> httpx.Response:
+            if request.url.path == "/api/session/active":
+                return httpx.Response(200, json={"data": {}})
+            assert request.url.path == "/session"
+            return response
+
+        with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as http:
             assert SessionAPI.detect(http) is True
     with (
         httpx.Client(base_url="http://test", transport=httpx.MockTransport(lambda _: httpx.Response(401))) as http,
