@@ -13,6 +13,7 @@ from opencode_manager.v2 import SessionAPI, SubmissionMode, normalize_message, o
 def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() -> None:
     for response in (
         httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"}),
+        httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "Text/HTML; charset=UTF-8"}),
         httpx.Response(404),
     ):
         with httpx.Client(
