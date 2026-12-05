@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 import httpx
@@ -173,11 +174,80 @@ def require_live_session_api(url: str) -> None:
         assert not SessionAPI.detect(http), f"expected live legacy OpenCode session API at {url}"
 
 
+def _http_probe(url: str, path: str, *, trust_env: bool, headers: dict[str, str]) -> str:
+    try:
+        response = httpx.get(f"{url}{path}", headers=headers, timeout=3, trust_env=trust_env)
+    except httpx.TransportError as error:
+        return type(error).__name__
+    return str(response.status_code)
+
+
+def _curl_probe(url: str, path: str) -> str:
+    try:
+        result = subprocess.run(
+            [
+                "curl",
+                "--noproxy",
+                "*",
+                "--silent",
+                "--output",
+                os.devnull,
+                "--write-out",
+                "%{http_code}",
+                "--connect-timeout",
+                "2",
+                "--max-time",
+                "3",
+                "--header",
+                "Accept: application/json",
+                "--",
+                f"{url}{path}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return type(error).__name__
+    return f"exit {result.returncode}, HTTP {result.stdout}"
+
+
+@cache
+def _live_api_diagnostics(url: str) -> str:
+    if httpx.URL(url).host not in {"127.0.0.1", "localhost", "::1"}:
+        return "Managed proof diagnostics require a loopback endpoint."
+    headers = session_headers(None, accept="application/json")
+    directory_headers = session_headers(SessionContext(directory=str(ROOT)), accept="application/json")
+    details = [
+        f"HTTPX ambient /session: {_http_probe(url, '/session', trust_env=True, headers=headers)}",
+        f"HTTPX direct /session: {_http_probe(url, '/session', trust_env=False, headers=headers)}",
+        f"curl direct /session: {_curl_probe(url, '/session')}",
+        f"curl direct /global/health: {_curl_probe(url, '/global/health')}",
+        f"HTTPX direct project /session: {_http_probe(url, '/session', trust_env=False, headers=directory_headers)}",
+    ]
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if runner_temp:
+        try:
+            pid = int((Path(runner_temp) / "opencode-serve.pid").read_text().strip())
+            assert pid > 0
+            os.kill(pid, 0)
+        except (OSError, ValueError, AssertionError) as error:
+            details.append(f"Managed server PID check: {type(error).__name__}")
+        else:
+            details.append("Managed server PID check: process exists")
+    return "; ".join(details)
+
+
 @pytest.fixture(autouse=True)
 def ensure_live_server_for_live_tests(request: pytest.FixtureRequest) -> None:
     if request.node.get_closest_marker("live") is None:
         return
-    require_live_session_api(DEFAULT_BASE_URL)
+    try:
+        require_live_session_api(DEFAULT_BASE_URL)
+    except httpx.TransportError as error:
+        error.add_note(_live_api_diagnostics(DEFAULT_BASE_URL))
+        raise
     project_config = ROOT / "opencode.json"
     assert project_config.is_file(), (
         f"expected repo-local OpenCode config at {project_config}; run the live suite from the repository root so standard project config discovery applies"
