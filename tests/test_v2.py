@@ -45,6 +45,18 @@ def test_detection_prefers_legacy_on_transitional_server() -> None:
         assert SessionAPI.detect(http) is False
 
 
+def test_legacy_detection_does_not_require_transitional_active_route() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/api/session/active":
+            raise httpx.ReadTimeout("transitional route unavailable", request=request)
+        pytest.fail(f"Unexpected request: {request.url.path}")
+
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as http:
+        assert SessionAPI.detect(http) is False
+
+
 def test_cursor_is_opaque_and_order_is_only_sent_on_first_page() -> None:
     queries = []
 
