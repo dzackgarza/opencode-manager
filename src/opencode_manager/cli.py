@@ -15,6 +15,7 @@ import httpx
 from cyclopts import App, Parameter
 
 from .client import (
+    JsonDict,
     OpenCodeManagerClient,
     SubmissionRequest,
     WaitConfig,
@@ -37,6 +38,7 @@ from .contracts import (
 )
 from .errors import OpxError
 from .transcript import RenderOptions, render_transcript_json, render_transcript_markdown
+from .transcript_source import fetch_transcript
 
 app = App(
     name="ocm",
@@ -194,7 +196,10 @@ def _doctor_report(command: DoctorCommand) -> DoctorReport:
 
 
 def _render_live_transcript(client: OpenCodeManagerClient, command: TranscriptCommand) -> str:
-    exported = client.transcript_export(command.session_id)
+    return _render_export(client.transcript_export(command.session_id), command)
+
+
+def _render_export(exported: JsonDict, command: TranscriptCommand) -> str:
     if command.json_output:
         return json_lib.dumps(render_transcript_json(exported), indent=2)
     return render_transcript_markdown(exported, RenderOptions(saved_copy_path=command.output))
@@ -352,10 +357,8 @@ def wait(command: Annotated[WaitCommand, Parameter(name="*")], *, timeout_sec: f
 
 @app.command
 def transcript(command: Annotated[TranscriptCommand, Parameter(name="*")]) -> None:
-    """Render the canonical transcript for a live session."""
-    with OpenCodeManagerClient() as client:
-        content = _render_live_transcript(client, command)
-    _write_transcript_output(content, command)
+    """Render the canonical transcript for a live or persisted local session."""
+    _write_transcript_output(_render_export(fetch_transcript(command.session_id), command), command)
 
 
 @app.command

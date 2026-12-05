@@ -108,3 +108,25 @@ The test starts an isolated, authenticated OpenCode server and a deterministic
 local model provider; it does not use account credentials. It compares the
 complete multi-page history with the server's independent export and exercises
 the production CLI's transcript and continuation commands.
+
+
+### Transcripts with no running server
+
+`ocm transcript SESSION_ID` and `opencode-transcript SESSION_ID` first use
+the normal configured API. If the implicit local endpoint
+(`http://127.0.0.1:4096`) refuses the initial connection, the command runs
+the `opencode` executable on your PATH with a private, authenticated
+loopback listener, reads the session through the same API, and shuts down
+its own server before rendering or writing the output.
+
+Use the same OpenCode installation, working directory and storage
+environment as the original session. OpenCode itself resolves its database
+(e.g. `OPENCODE_DB`, XDG directories and release-specific defaults); the
+command does not search other databases or copy their contents.
+`OPENCODE_DB=:memory:` cannot recover sessions after their server stops.
+
+An explicitly set `OPENCODE_BASE_URL` selects that server only, including
+when the endpoint is local. Unset it to enable local offline recovery.
+Authentication errors, missing sessions, and failures after connecting
+are not reasons to open another store. Other workflow commands do not
+auto-start a server.

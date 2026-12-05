@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import pytest
 
 from opencode_manager.client import OpenCodeManagerClient, SubmissionRequest, WaitConfig, observed_identity
 from opencode_manager.config import SessionContext, session_headers
-from opencode_manager.errors import PromptDeliveryError
+from opencode_manager.errors import OpxError, PromptDeliveryError
 from opencode_manager.v2 import object_payload
 
 from .conftest import LiveRuntime
@@ -58,7 +59,7 @@ class _EchoProvider(BaseHTTPRequestHandler):
 
 @contextmanager
 def _runtime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str, handler: type[BaseHTTPRequestHandler] = _EchoProvider
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, binary_env: str, version: str, handler: type[BaseHTTPRequestHandler] = _EchoProvider, database: Path | None = None
 ) -> Iterator[httpx.Client]:
     binary = os.environ.get(binary_env)
     if not binary:
@@ -114,6 +115,8 @@ def _runtime(
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         env = {"PATH": os.environ["PATH"]}
+        if database is not None:
+            env["OPENCODE_DB"] = str(database)
         if version != "1.18.18":
             env["OPENCODE_SERVER_PASSWORD"] = password
         for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
@@ -332,3 +335,147 @@ def test_legacy_wait_reports_terminal_provider_failure(tmp_path: Path, monkeypat
             diagnostic = runtime._timeout_state(("wait", session_id))
             assert "assistant errors: 1; HTTP error statuses: [400]" in diagnostic
             assert "proof request rejected" not in diagnostic
+
+
+@pytest.mark.parametrize(("binary_env", "version"), [("OPENCODE_232_BIN", "opencode v2.3.2"), ("OPENCODE_LEGACY_BIN", "1.18.18")])
+def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str) -> None:
+    database = tmp_path / "custom.sqlite"
+    with _runtime(tmp_path, monkeypatch, binary_env=binary_env, version=version, database=database) as http:
+        if version == "1.18.18":
+            session_id = json.loads(_cli("begin-session", "persist me", "--agent", "proof-agent", "--json"))["sessionID"]
+            _cli("wait", session_id)
+        else:
+            directory = str(Path.cwd())
+            response = http.post("/api/session", json={"title": "Offline proof", "location": {"directory": directory}})
+            response.raise_for_status()
+            session_id = response.json()["data"]["id"]
+            path = f"/api/session/{session_id}"
+            http.post(f"{path}/agent", json={"agent": "proof-agent"}).raise_for_status()
+            http.post(f"{path}/model", json={"model": {"providerID": "proof", "id": "echo"}}).raise_for_status()
+            http.post(f"{path}/prompt", json={"text": "persist me"}).raise_for_status()
+            http.post(f"/api/experimental/session/{session_id}/wait").raise_for_status()
+        expected = json.loads(_cli("transcript", session_id, "--json"))
+        assert expected["turns"][0]["assistantMessages"][0]["text"] == "proof:persist me"
+        server_url = str(http.base_url).rstrip("/")
+        from opencode_manager import transcript_source
+        from opencode_manager.transcript import render_transcript_json
+
+        with monkeypatch.context() as live_env:
+            live_env.delenv("OPENCODE_BASE_URL")
+            live_env.setenv("PATH", str(tmp_path / "no-executable"))
+            live_env.setattr(transcript_source, "DEFAULT_BASE_URL", server_url)
+            assert render_transcript_json(transcript_source.fetch_transcript(session_id)) == expected
+            with pytest.raises((httpx.HTTPStatusError, OpxError)):
+                transcript_source.fetch_transcript("ses_not_found")
+    assert database.is_file()
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(server_url, timeout=1, trust_env=False)
+
+    executable = Path(os.environ[binary_env]).resolve()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pid_file = tmp_path / "server-pids"
+    wrapper = bin_dir / "opencode"
+    wrapper.write_text(
+        f"#!/bin/sh\nif [ \"$1\" = serve ]; then echo \"$$ $5\" >> {shlex.quote(str(pid_file))}; fi\n"
+        f"exec {shlex.quote(str(executable))} \"$@\"\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "OPENCODE_DB": str(database), "OPENCODE_API_KEY": "not-the-private-password"}
+    for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+        env[key] = str(tmp_path / key.lower())
+    args = [sys.executable, "-m", "opencode_manager.cli", "transcript", session_id, "--json"]
+
+    def run(*extra: str, environment: dict[str, str] = env) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([*args, *extra], env=environment, text=True, capture_output=True, timeout=60, check=False)
+
+    def assert_reaped(count: int) -> None:
+        launches = [tuple(map(int, line.split())) for line in pid_file.read_text().splitlines()]
+        assert len(launches) == count
+        for pid, port in launches:
+            assert port not in (0, 4096)
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    with socket.socket() as unrelated:
+        unrelated.bind(("127.0.0.1", 0))
+        unrelated.listen()
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first, subprocess.Popen(
+            args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ) as second:
+            first_out, first_err = first.communicate(timeout=60)
+            second_out, second_err = second.communicate(timeout=60)
+            assert first.returncode == 0, first_err
+            assert second.returncode == 0, second_err
+            assert json.loads(first_out) == expected == json.loads(second_out)
+        assert_reaped(2)
+
+        collision = """
+import sys
+from opencode_manager import cli, transcript_source
+allocate = transcript_source._free_port
+occupied = int(sys.argv.pop(1))
+def occupied_once():
+    transcript_source._free_port = allocate
+    return occupied
+transcript_source._free_port = occupied_once
+cli.main()
+"""
+        retry = subprocess.run(
+            [sys.executable, "-c", collision, str(unrelated.getsockname()[1]), "transcript", session_id, "--json"],
+            env=env, text=True, capture_output=True, timeout=60, check=False,
+        )
+        assert retry.returncode == 0, retry.stderr
+        assert json.loads(retry.stdout) == expected
+        assert_reaped(4)
+        with socket.create_connection(unrelated.getsockname(), timeout=1):
+            conn, _ = unrelated.accept()
+            conn.close()
+
+    standalone = subprocess.run(
+        [sys.executable, "-m", "opencode_manager.transcript_cli", session_id, "--json"],
+        env=env, text=True, capture_output=True, timeout=60, check=False,
+    )
+    assert standalone.returncode == 0, standalone.stderr
+    assert json.loads(standalone.stdout) == expected
+    assert_reaped(5)
+
+    render_failure = """
+import sys
+from opencode_manager import cli
+from opencode_manager.errors import TranscriptRenderError
+def fail(*args, **kwargs):
+    raise TranscriptRenderError("injected render failure")
+cli.render_transcript_json = fail
+cli.main()
+"""
+    failed = subprocess.run(
+        [sys.executable, "-c", render_failure, "transcript", session_id, "--json"],
+        env=env, text=True, capture_output=True, timeout=60, check=False,
+    )
+    assert failed.returncode != 0
+    assert "injected render failure" in failed.stderr
+    assert_reaped(6)
+
+    alternate = run(environment={**env, "OPENCODE_DB": str(tmp_path / "empty.sqlite")})
+    assert alternate.returncode != 0
+    assert "Session not found" in alternate.stderr
+    assert_reaped(7)
+
+    remote = run(environment={**env, "OPENCODE_BASE_URL": server_url})
+    assert remote.returncode != 0
+    assert "explicitly configured" in remote.stderr
+    assert_reaped(7)
+
+    memory = run(environment={**env, "OPENCODE_DB": ":memory:"})
+    assert memory.returncode != 0
+    assert ":memory:" in memory.stderr
+    assert_reaped(7)
+
+    invalid_database = tmp_path / "not-sqlite.db"
+    invalid_database.write_bytes(b"not a sqlite database")
+    broken_store = run(environment={**env, "OPENCODE_DB": str(invalid_database)})
+    assert broken_store.returncode != 0
+    assert "Temporary OpenCode server exited during startup" in broken_store.stderr
+    assert_reaped(8)
