@@ -374,6 +374,32 @@ def test_legacy_busy_state_matches_server(tmp_path: Path, monkeypatch: pytest.Mo
             release.set()
 
 
+def test_legacy_delete_cancels_inflight_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    class HeldProvider(_EchoProvider):
+        def do_POST(self) -> None:
+            entered.set()
+            assert release.wait(30)
+            super().do_POST()
+
+    with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18", handler=HeldProvider) as http:
+        session_id = json.loads(_cli("begin-session", "Held prompt", "--agent", "proof-agent", "--json"))["sessionID"]
+        try:
+            assert entered.wait(25)
+            status = http.get("/session/status")
+            status.raise_for_status()
+            assert status.json()[session_id]["type"] == "busy"
+            assert _cli("delete", session_id).strip() == session_id
+            assert http.get(f"/session/{session_id}").status_code == 404
+            status = http.get("/session/status")
+            status.raise_for_status()
+            assert session_id not in status.json()
+        finally:
+            release.set()
+
+
 def test_legacy_wait_reports_terminal_provider_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     class RejectProvider(_EchoProvider):
         def do_POST(self) -> None:
