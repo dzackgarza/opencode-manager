@@ -21,7 +21,7 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path) -> None:
                     self._respond(b"[]")
                     session_ready.set()
                 else:
-                    self._respond(b'{}')
+                    self._respond(b"{}")
                     rejected.set()
                 return
             if self.path != "/global/health":
