@@ -88,8 +88,9 @@ def _await_listening(proc: subprocess.Popen[bytes], port: int, url: str, log_pat
             return True
         try:
             proc.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
-        except subprocess.TimeoutExpired:
-            continue
+        except subprocess.TimeoutExpired as exc:
+            if time.monotonic() >= deadline:
+                raise OpxError("Temporary OpenCode server did not announce a listening address within 45 seconds.") from exc
     raise OpxError("Temporary OpenCode server did not announce a listening address within 45 seconds.")
 
 
