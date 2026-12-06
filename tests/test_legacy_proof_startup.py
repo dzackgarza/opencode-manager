@@ -62,13 +62,19 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypa
 
 
 def _assert_isolated_server_state(tmp_path: Path) -> None:
-    database, config, state, disable_update = (tmp_path / "child-environment").read_text().splitlines()
+    database, config, state, cache, data, disable_update = (tmp_path / "child-environment").read_text().splitlines()
     root = Path(database).parent
     assert root.parent == tmp_path
     assert root != tmp_path
     assert root.stat().st_mode & 0o777 == 0o700
     assert Path(config) == root / "config" and Path(config).is_dir()
     assert Path(state) == root / "state" and Path(state).is_dir()
+    assert Path(cache) == root / "cache" and Path(cache).is_dir()
+    assert Path(data) == root / "data" and Path(data).is_dir()
+    auth = Path(data) / "opencode" / "auth.json"
+    assert auth.read_text() == "{}"
+    assert auth.stat().st_mode & 0o777 == 0o600
+    assert not (tmp_path / ".local/share/opencode/auth.json").exists()
     assert disable_update == "true"
 
 
@@ -78,7 +84,8 @@ def _startup_files(tmp_path: Path) -> Iterator[Path]:
     legacy.parent.mkdir()
     legacy.write_text(
         "#!/bin/sh\n"
-        'printf "%s\\n" "${OPENCODE_DB-}" "${XDG_CONFIG_HOME-}" "${XDG_STATE_HOME-}" "${OPENCODE_DISABLE_AUTOUPDATE-}" > "$RUNNER_TEMP/child-environment"\n'
+        'printf "%s\\n" "${OPENCODE_DB-}" "${XDG_CONFIG_HOME-}" "${XDG_STATE_HOME-}" "${XDG_CACHE_HOME-}" "${XDG_DATA_HOME-}" "${OPENCODE_DISABLE_AUTOUPDATE-}" > "$RUNNER_TEMP/child-environment"\n'
+        'test -z "${OPENCODE_AUTH_JSON+x}" || exit 1\n'
         "exec sleep 60\n"
     )
     legacy.chmod(0o700)
@@ -123,6 +130,8 @@ def _run_startup(script: Path, tmp_path: Path, url: str, github_env: Path) -> su
             "OPENCODE_DB": str(tmp_path / "ambient.db"),
             "XDG_CONFIG_HOME": str(tmp_path / "ambient-config"),
             "XDG_STATE_HOME": str(tmp_path / "ambient-state"),
+            "XDG_CACHE_HOME": str(tmp_path / "ambient-cache"),
+            "XDG_DATA_HOME": str(tmp_path / "ambient-data"),
             "OPENCODE_DISABLE_AUTOUPDATE": "false",
         },
         capture_output=True,
