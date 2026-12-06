@@ -84,8 +84,9 @@ def _startup_files(tmp_path: Path) -> Iterator[Path]:
     legacy.parent.mkdir()
     legacy.write_text(
         "#!/bin/sh\n"
-        'printf "%s\\n" "${OPENCODE_DB-}" "${XDG_CONFIG_HOME-}" "${XDG_STATE_HOME-}" "${XDG_CACHE_HOME-}" "${XDG_DATA_HOME-}" "${OPENCODE_DISABLE_AUTOUPDATE-}" > "$RUNNER_TEMP/child-environment"\n'
         'test -z "${OPENCODE_AUTH_JSON+x}" || exit 1\n'
+        'printf "%s\\n" "${OPENCODE_DB-}" "${XDG_CONFIG_HOME-}" "${XDG_STATE_HOME-}" '
+        '"${XDG_CACHE_HOME-}" "${XDG_DATA_HOME-}" "${OPENCODE_DISABLE_AUTOUPDATE-}" > "$RUNNER_TEMP/child-environment"\n'
         "exec sleep 60\n"
     )
     legacy.chmod(0o700)

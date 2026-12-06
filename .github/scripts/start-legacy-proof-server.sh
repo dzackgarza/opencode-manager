@@ -12,10 +12,11 @@ proof_root=$(mktemp -d "$RUNNER_TEMP/opencode-proof.XXXXXXXX")
 export OPENCODE_DB="$proof_root/proof.db"
 export XDG_CONFIG_HOME="$proof_root/config"
 export XDG_STATE_HOME="$proof_root/state"
+export XDG_CACHE_HOME="$proof_root/cache"
+export XDG_DATA_HOME="$proof_root/data"
 export OPENCODE_DISABLE_AUTOUPDATE=true
-mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
-mkdir -p "$HOME/.local/share/opencode"
-printf '%s' "$OPENCODE_AUTH_JSON" > "$HOME/.local/share/opencode/auth.json"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME/opencode"
+printf '%s' "$OPENCODE_AUTH_JSON" > "$XDG_DATA_HOME/opencode/auth.json"
 unset OPENCODE_AUTH_JSON
 nohup "$RUNNER_TEMP/opencode-legacy/opencode" serve --hostname 127.0.0.1 --port 4097 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 < /dev/null &
 echo "$!" > "$RUNNER_TEMP/opencode-serve.pid"
