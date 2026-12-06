@@ -86,7 +86,10 @@ def _await_listening(proc: subprocess.Popen[bytes], port: int, url: str, log_pat
             if match.group(1).decode("ascii") != url:
                 raise OpxError("Temporary OpenCode server announced an unexpected listening address.")
             return True
-        time.sleep(0.05)
+        try:
+            proc.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            continue
     raise OpxError("Temporary OpenCode server did not announce a listening address within 45 seconds.")
 
 
