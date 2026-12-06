@@ -175,11 +175,32 @@ def require_live_session_api(url: str) -> None:
         assert not SessionAPI.detect(http), f"expected live legacy OpenCode session API at {url}"
 
 
+def _legacy_thread_snapshot() -> str:
+    pid_file = os.environ.get("OPENCODE_PROOF_PID_FILE")
+    if not pid_file:
+        return "Managed proof PID file not supplied."
+    try:
+        pid = int(Path(pid_file).read_text().strip())
+        if pid <= 0:
+            raise ValueError("invalid managed proof PID")
+        result = subprocess.run(
+            ["ps", "-L", "-p", str(pid), "-o", "tid=,stat=,wchan:32=,time="],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"Managed proof thread state unavailable ({type(error).__name__})."
+    return f"TID STAT WCHAN CPU_TIME\n{result.stdout.strip()}"
+
+
 @cache
 def _legacy_trace_failure(url: str) -> str:
     if httpx.URL(url).host not in {"127.0.0.1", "localhost", "::1"}:
         return "Managed trace probes require loopback."
     observed = time.time_ns()
+    before = _legacy_thread_snapshot()
     probes = []
     project = session_headers(SessionContext(directory=str(ROOT)), accept="application/json")
     with httpx.Client(base_url=url, timeout=3.0, trust_env=False) as http:
@@ -193,7 +214,11 @@ def _legacy_trace_failure(url: str) -> str:
             except httpx.TransportError as error:
                 status = type(error).__name__
             probes.append(f"{label}: {status}")
-    return f"Legacy proof first transport failure at {observed}; direct probes: {'; '.join(probes)}"
+    after = _legacy_thread_snapshot()
+    return (
+        f"Legacy proof first transport failure at {observed}; direct probes: {'; '.join(probes)}\n"
+        f"Thread state before direct probes:\n{before}\nThread state after direct probes:\n{after}"
+    )
 
 
 @pytest.fixture(autouse=True)
