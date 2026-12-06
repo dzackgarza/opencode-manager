@@ -458,6 +458,33 @@ def _persist_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_
     return session_id, expected, server_url
 
 
+def _assert_transcript_bind_retry(unrelated: socket.socket, session_id: str, env: dict[str, str], expected: object) -> None:
+    collision = """
+import sys
+from opencode_manager import cli, transcript_source
+allocate = transcript_source._free_port
+occupied = int(sys.argv.pop(1))
+def occupied_once():
+    transcript_source._free_port = allocate
+    return occupied
+transcript_source._free_port = occupied_once
+cli.main()
+"""
+    retry = subprocess.run(
+        [sys.executable, "-c", collision, str(unrelated.getsockname()[1]), "transcript", session_id, "--json"],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert retry.returncode == 0, retry.stderr
+    assert json.loads(retry.stdout) == expected
+    with socket.create_connection(unrelated.getsockname(), timeout=1):
+        conn, _ = unrelated.accept()
+        conn.close()
+
+
 @pytest.mark.parametrize(("binary_env", "version"), [("OPENCODE_232_BIN", "opencode v2.3.2"), ("OPENCODE_LEGACY_BIN", "1.18.18")])
 def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str) -> None:
     database = tmp_path / "custom.sqlite"
@@ -503,31 +530,8 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
             assert json.loads(first_out) == expected == json.loads(second_out)
         assert_reaped(2)
 
-        collision = """
-import sys
-from opencode_manager import cli, transcript_source
-allocate = transcript_source._free_port
-occupied = int(sys.argv.pop(1))
-def occupied_once():
-    transcript_source._free_port = allocate
-    return occupied
-transcript_source._free_port = occupied_once
-cli.main()
-"""
-        retry = subprocess.run(
-            [sys.executable, "-c", collision, str(unrelated.getsockname()[1]), "transcript", session_id, "--json"],
-            env=env,
-            text=True,
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-        assert retry.returncode == 0, retry.stderr
-        assert json.loads(retry.stdout) == expected
+        _assert_transcript_bind_retry(unrelated, session_id, env, expected)
         assert_reaped(4)
-        with socket.create_connection(unrelated.getsockname(), timeout=1):
-            conn, _ = unrelated.accept()
-            conn.close()
 
     standalone = subprocess.run(
         [sys.executable, "-m", "opencode_manager.transcript_cli", session_id, "--json"],
