@@ -45,6 +45,16 @@ def _port_in_use(port: int) -> bool:
     return False
 
 
+def _reap_process(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 @contextmanager
 def _owned_process(port: int, env: dict[str, str], log_path: Path) -> Iterator[subprocess.Popen[bytes]]:
     with log_path.open("wb") as log:
@@ -60,13 +70,7 @@ def _owned_process(port: int, env: dict[str, str], log_path: Path) -> Iterator[s
         try:
             yield proc
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+            _reap_process(proc)
 
 
 def _await_listening(proc: subprocess.Popen[bytes], port: int, url: str, log_path: Path) -> bool:

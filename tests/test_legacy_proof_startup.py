@@ -46,6 +46,19 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypa
             self.end_headers()
             self.wfile.write(body)
 
+    _assert_startup(tmp_path, monkeypatch, HealthHandler, stalled, release, healthy, rejected, session_ready)
+
+
+def _assert_startup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    handler: type[BaseHTTPRequestHandler],
+    stalled: Event,
+    release: Event,
+    healthy: Event,
+    rejected: Event,
+    session_ready: Event,
+) -> None:
     legacy = tmp_path / "opencode-legacy" / "opencode"
     legacy.parent.mkdir()
     legacy.write_text("#!/bin/sh\nexec sleep 60\n")
@@ -54,7 +67,7 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypa
     github_env = tmp_path / "github-env"
     github_env.touch()
     script = Path(__file__).resolve().parents[1] / ".github/scripts/start-legacy-proof-server.sh"
-    with ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler) as server, socket.socket() as proxy:
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, socket.socket() as proxy:
         proxy.bind(("127.0.0.1", 0))
         proxy.listen()
         for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"):

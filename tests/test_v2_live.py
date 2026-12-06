@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -123,7 +123,14 @@ def _runtime(
             port = sock.getsockname()[1]
         env = {"PATH": os.environ["PATH"]}
         if unavailable_ui_proxy is not None:
-            env.update({"OPENCODE_DISABLE_EMBEDDED_WEB_UI": "true", "HTTPS_PROXY": unavailable_ui_proxy, "HTTP_PROXY": unavailable_ui_proxy, "NO_PROXY": "127.0.0.1"})
+            env.update(
+                {
+                    "OPENCODE_DISABLE_EMBEDDED_WEB_UI": "true",
+                    "HTTPS_PROXY": unavailable_ui_proxy,
+                    "HTTP_PROXY": unavailable_ui_proxy,
+                    "NO_PROXY": "127.0.0.1",
+                }
+            )
         if database is not None:
             env["OPENCODE_DB"] = str(database)
         if version != "1.18.18":
@@ -187,8 +194,8 @@ def v2_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[http
         yield http
 
 
-@pytest.fixture
-def legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
+@pytest.fixture(name="legacy_runtime")
+def _legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
     with _runtime(tmp_path, monkeypatch, binary_env="OPENCODE_LEGACY_BIN", version="1.18.18") as http:
         yield http
 
@@ -218,18 +225,22 @@ def test_legacy_doctor_proves_api_reachability_without_web_ui(tmp_path: Path, mo
             before = http.get("/session").json()
             assert isinstance(before, list)
 
-            def forbid_transitional_route(request: httpx.Request) -> None:
-                assert request.url.path != "/api/session/active"
+            _assert_legacy_doctor(http, before)
 
-            http.event_hooks["request"].append(forbid_transitional_route)
-            assert not SessionAPI.detect(http)
-            require_live_session_api(str(http.base_url).rstrip("/"))
-            report = json.loads(_cli("doctor", "--json"))
-            checks = {check["name"]: check for check in report["checks"]}
-            assert checks["server_app"]["ok"] is True
-            assert "/session returned valid session data." == checks["server_app"]["detail"]
-            assert checks["server_health"]["ok"] is True
-            assert http.get("/session").json() == before
+
+def _assert_legacy_doctor(http: httpx.Client, before: list[object]) -> None:
+    def forbid_transitional_route(request: httpx.Request) -> None:
+        assert request.url.path != "/api/session/active"
+
+    http.event_hooks["request"].append(forbid_transitional_route)
+    assert not SessionAPI.detect(http)
+    require_live_session_api(str(http.base_url).rstrip("/"))
+    report = json.loads(_cli("doctor", "--json"))
+    checks = {check["name"]: check for check in report["checks"]}
+    assert checks["server_app"]["ok"] is True
+    assert "/session returned valid session data." == checks["server_app"]["detail"]
+    assert checks["server_health"]["ok"] is True
+    assert http.get("/session").json() == before
 
 
 def test_v232_transcript_and_continuation(v2_runtime: httpx.Client) -> None:
@@ -302,17 +313,21 @@ def test_legacy_proof_provider_requires_connected_configured_model(legacy_runtim
     ):
         config["agent"][agent]["model"] = model
         selected.write_text(json.dumps(config))
-        result = subprocess.run(
-            ["bash", str(script), str(selected)],
-            capture_output=True,
-            text=True,
-            timeout=70,
-            check=False,
-        )
-        assert result.returncode == expected_status, result.stderr
-        assert expected_message in result.stdout + result.stderr
-        assert "apiKey" not in result.stdout + result.stderr
+        _assert_provider_check(script, selected, expected_status, expected_message)
         assert str(legacy_runtime.base_url).startswith("http://127.0.0.1:")
+
+
+def _assert_provider_check(script: Path, selected: Path, expected_status: int, expected_message: str) -> None:
+    result = subprocess.run(
+        ["bash", str(script), str(selected)],
+        capture_output=True,
+        text=True,
+        timeout=70,
+        check=False,
+    )
+    assert result.returncode == expected_status, result.stderr
+    assert expected_message in result.stdout + result.stderr
+    assert "apiKey" not in result.stdout + result.stderr
 
 
 def test_legacy_opening_turn_uses_agent_model_without_history(legacy_runtime: httpx.Client) -> None:
@@ -424,21 +439,26 @@ def test_legacy_wait_reports_terminal_provider_failure(tmp_path: Path, monkeypat
             assert "proof request rejected" not in diagnostic
 
 
+def _create_persisted_session(http: httpx.Client, version: str) -> str:
+    if version == "1.18.18":
+        session_id = json.loads(_cli("begin-session", "persist me", "--agent", "proof-agent", "--json"))["sessionID"]
+        _cli("wait", session_id)
+    else:
+        directory = str(Path.cwd())
+        response = http.post("/api/session", json={"title": "Offline proof", "location": {"directory": directory}})
+        response.raise_for_status()
+        session_id = response.json()["data"]["id"]
+        path = f"/api/session/{session_id}"
+        http.post(f"{path}/agent", json={"agent": "proof-agent"}).raise_for_status()
+        http.post(f"{path}/model", json={"model": {"providerID": "proof", "id": "echo"}}).raise_for_status()
+        http.post(f"{path}/prompt", json={"text": "persist me"}).raise_for_status()
+        http.post(f"/api/experimental/session/{session_id}/wait").raise_for_status()
+    return session_id
+
+
 def _persist_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str, database: Path) -> tuple[str, object, str]:
     with _runtime(tmp_path, monkeypatch, binary_env=binary_env, version=version, database=database) as http:
-        if version == "1.18.18":
-            session_id = json.loads(_cli("begin-session", "persist me", "--agent", "proof-agent", "--json"))["sessionID"]
-            _cli("wait", session_id)
-        else:
-            directory = str(Path.cwd())
-            response = http.post("/api/session", json={"title": "Offline proof", "location": {"directory": directory}})
-            response.raise_for_status()
-            session_id = response.json()["data"]["id"]
-            path = f"/api/session/{session_id}"
-            http.post(f"{path}/agent", json={"agent": "proof-agent"}).raise_for_status()
-            http.post(f"{path}/model", json={"model": {"providerID": "proof", "id": "echo"}}).raise_for_status()
-            http.post(f"{path}/prompt", json={"text": "persist me"}).raise_for_status()
-            http.post(f"/api/experimental/session/{session_id}/wait").raise_for_status()
+        session_id = _create_persisted_session(http, version)
         expected = json.loads(_cli("transcript", session_id, "--json"))
         assert expected["turns"][0]["assistantMessages"][0]["text"] == "proof:persist me"
         server_url = str(http.base_url).rstrip("/")
@@ -458,8 +478,7 @@ def _persist_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_
     return session_id, expected, server_url
 
 
-def _assert_transcript_bind_retry(unrelated: socket.socket, session_id: str, env: dict[str, str], expected: object) -> None:
-    collision = """
+_COLLISION_SCRIPT = """
 import sys
 from opencode_manager import cli, transcript_source
 allocate = transcript_source._free_port
@@ -470,8 +489,11 @@ def occupied_once():
 transcript_source._free_port = occupied_once
 cli.main()
 """
+
+
+def _assert_transcript_bind_retry(unrelated: socket.socket, session_id: str, env: dict[str, str], expected: object) -> None:
     retry = subprocess.run(
-        [sys.executable, "-c", collision, str(unrelated.getsockname()[1]), "transcript", session_id, "--json"],
+        [sys.executable, "-c", _COLLISION_SCRIPT, str(unrelated.getsockname()[1]), "transcript", session_id, "--json"],
         env=env,
         text=True,
         capture_output=True,
@@ -516,6 +538,12 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
             with pytest.raises(ProcessLookupError):
                 os.kill(pid, 0)
 
+    _assert_concurrent_exports(args, env, session_id, expected, assert_reaped)
+    _assert_standalone_export(session_id, env, expected, assert_reaped)
+    _assert_store_rejections(run, env, server_url, tmp_path, assert_reaped)
+
+
+def _assert_concurrent_exports(args: list[str], env: dict[str, str], session_id: str, expected: object, assert_reaped: Callable[[int], None]) -> None:
     with socket.socket() as unrelated:
         unrelated.bind(("127.0.0.1", 0))
         unrelated.listen()
@@ -533,6 +561,19 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
         _assert_transcript_bind_retry(unrelated, session_id, env, expected)
         assert_reaped(4)
 
+
+_RENDER_FAILURE_SCRIPT = """
+import sys
+from opencode_manager import cli
+from opencode_manager.errors import TranscriptRenderError
+def fail(*args, **kwargs):
+    raise TranscriptRenderError("injected render failure")
+cli.render_transcript_json = fail
+cli.main()
+"""
+
+
+def _assert_standalone_export(session_id: str, env: dict[str, str], expected: object, assert_reaped: Callable[[int], None]) -> None:
     standalone = subprocess.run(
         [sys.executable, "-m", "opencode_manager.transcript_cli", session_id, "--json"],
         env=env,
@@ -545,17 +586,8 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
     assert json.loads(standalone.stdout) == expected
     assert_reaped(5)
 
-    render_failure = """
-import sys
-from opencode_manager import cli
-from opencode_manager.errors import TranscriptRenderError
-def fail(*args, **kwargs):
-    raise TranscriptRenderError("injected render failure")
-cli.render_transcript_json = fail
-cli.main()
-"""
     failed = subprocess.run(
-        [sys.executable, "-c", render_failure, "transcript", session_id, "--json"],
+        [sys.executable, "-c", _RENDER_FAILURE_SCRIPT, "transcript", session_id, "--json"],
         env=env,
         text=True,
         capture_output=True,
@@ -566,6 +598,10 @@ cli.main()
     assert "injected render failure" in failed.stderr
     assert_reaped(6)
 
+
+def _assert_store_rejections(
+    run: Callable[..., subprocess.CompletedProcess[str]], env: dict[str, str], server_url: str, tmp_path: Path, assert_reaped: Callable[[int], None]
+) -> None:
     alternate = run(environment={**env, "OPENCODE_DB": str(tmp_path / "empty.sqlite")})
     assert alternate.returncode != 0
     assert "Session not found" in alternate.stderr
