@@ -4,8 +4,10 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 import httpx
@@ -173,11 +175,37 @@ def require_live_session_api(url: str) -> None:
         assert not SessionAPI.detect(http), f"expected live legacy OpenCode session API at {url}"
 
 
+@cache
+def _legacy_trace_failure(url: str) -> str:
+    if httpx.URL(url).host not in {"127.0.0.1", "localhost", "::1"}:
+        return "Managed trace probes require loopback."
+    observed = time.time_ns()
+    probes = []
+    project = session_headers(SessionContext(directory=str(ROOT)), accept="application/json")
+    with httpx.Client(base_url=url, timeout=3.0, trust_env=False) as http:
+        for label, path, headers in (
+            ("health", "/global/health", {}),
+            ("default session", "/session", session_headers(None, accept="application/json")),
+            ("project session", "/session", project),
+        ):
+            try:
+                status = str(http.get(path, headers=headers).status_code)
+            except httpx.TransportError as error:
+                status = type(error).__name__
+            probes.append(f"{label}: {status}")
+    return f"Legacy proof first transport failure at {observed}; direct probes: {'; '.join(probes)}"
+
+
 @pytest.fixture(autouse=True)
 def ensure_live_server_for_live_tests(request: pytest.FixtureRequest) -> None:
     if request.node.get_closest_marker("live") is None:
         return
-    require_live_session_api(DEFAULT_BASE_URL)
+    try:
+        require_live_session_api(DEFAULT_BASE_URL)
+    except httpx.TransportError as error:
+        if os.environ.get("OPENCODE_PROOF_TRACE_LOG"):
+            error.add_note(_legacy_trace_failure(DEFAULT_BASE_URL))
+        raise
     project_config = ROOT / "opencode.json"
     assert project_config.is_file(), (
         f"expected repo-local OpenCode config at {project_config}; run the live suite from the repository root so standard project config discovery applies"
