@@ -98,7 +98,7 @@ jobs:
         export OPENCODE_PROOF_TRACE_LOG="$RUNNER_TEMP/opencode-trace.log"
         export no_proxy="${no_proxy:-${NO_PROXY:-}},127.0.0.1,localhost,::1"
         export NO_PROXY="$no_proxy"
-        OPENCODE_DISABLE_MODELS_FETCH=true bash .github/scripts/start-legacy-proof-server.sh
+        bash .github/scripts/start-legacy-proof-server.sh
         export OPENCODE_PROOF_PID_FILE="$RUNNER_TEMP/opencode-serve.pid"
         unset OPENCODE_AUTH_JSON OTEL_EXPORTER_OTLP_ENDPOINT
         bash .github/scripts/check-legacy-proof-provider.sh
