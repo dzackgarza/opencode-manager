@@ -58,13 +58,29 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypa
             name, value = line.split("=", 1)
             monkeypatch.setenv(name, value)
         require_live_session_api(url)
+        _assert_isolated_server_state(tmp_path)
+
+
+def _assert_isolated_server_state(tmp_path: Path) -> None:
+    database, config, state, disable_update = (tmp_path / "child-environment").read_text().splitlines()
+    root = Path(database).parent
+    assert root.parent == tmp_path
+    assert root != tmp_path
+    assert root.stat().st_mode & 0o777 == 0o700
+    assert Path(config) == root / "config" and Path(config).is_dir()
+    assert Path(state) == root / "state" and Path(state).is_dir()
+    assert disable_update == "true"
 
 
 @contextmanager
 def _startup_files(tmp_path: Path) -> Iterator[Path]:
     legacy = tmp_path / "opencode-legacy" / "opencode"
     legacy.parent.mkdir()
-    legacy.write_text("#!/bin/sh\nexec sleep 60\n")
+    legacy.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "${OPENCODE_DB-}" "${XDG_CONFIG_HOME-}" "${XDG_STATE_HOME-}" "${OPENCODE_DISABLE_AUTOUPDATE-}" > "$RUNNER_TEMP/child-environment"\n'
+        "exec sleep 60\n"
+    )
     legacy.chmod(0o700)
     github_env = tmp_path / "github-env"
     github_env.touch()
@@ -104,6 +120,10 @@ def _run_startup(script: Path, tmp_path: Path, url: str, github_env: Path) -> su
             "OPENCODE_AUTH_JSON": "{}",
             "OPENCODE_BASE_URL": url,
             "GITHUB_ENV": str(github_env),
+            "OPENCODE_DB": str(tmp_path / "ambient.db"),
+            "XDG_CONFIG_HOME": str(tmp_path / "ambient-config"),
+            "XDG_STATE_HOME": str(tmp_path / "ambient-state"),
+            "OPENCODE_DISABLE_AUTOUPDATE": "false",
         },
         capture_output=True,
         text=True,
