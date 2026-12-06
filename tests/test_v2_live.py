@@ -507,11 +507,7 @@ def _assert_transcript_bind_retry(unrelated: socket.socket, session_id: str, env
         conn.close()
 
 
-@pytest.mark.parametrize(("binary_env", "version"), [("OPENCODE_232_BIN", "opencode v2.3.2"), ("OPENCODE_LEGACY_BIN", "1.18.18")])
-def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str) -> None:
-    database = tmp_path / "custom.sqlite"
-    session_id, expected, server_url = _persist_transcript(tmp_path, monkeypatch, binary_env, version, database)
-
+def _offline_environment(tmp_path: Path, binary_env: str, database: Path) -> tuple[dict[str, str], Path]:
     executable = Path(os.environ[binary_env]).resolve()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -525,6 +521,15 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
     env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "OPENCODE_DB": str(database), "OPENCODE_API_KEY": "not-the-private-password"}
     for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
         env[key] = str(tmp_path / key.lower())
+    return env, pid_file
+
+
+@pytest.mark.parametrize(("binary_env", "version"), [("OPENCODE_232_BIN", "opencode v2.3.2"), ("OPENCODE_LEGACY_BIN", "1.18.18")])
+def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_env: str, version: str) -> None:
+    database = tmp_path / "custom.sqlite"
+    session_id, expected, server_url = _persist_transcript(tmp_path, monkeypatch, binary_env, version, database)
+
+    env, pid_file = _offline_environment(tmp_path, binary_env, database)
     args = [sys.executable, "-m", "opencode_manager.cli", "transcript", session_id, "--json"]
 
     def run(*extra: str, environment: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -540,6 +545,7 @@ def test_offline_transcript_reopens_persisted_store(tmp_path: Path, monkeypatch:
 
     _assert_concurrent_exports(args, env, session_id, expected, assert_reaped)
     _assert_standalone_export(session_id, env, expected, assert_reaped)
+    _assert_render_failure(session_id, env, assert_reaped)
     _assert_store_rejections(run, env, server_url, tmp_path, assert_reaped)
 
 
@@ -586,6 +592,8 @@ def _assert_standalone_export(session_id: str, env: dict[str, str], expected: ob
     assert json.loads(standalone.stdout) == expected
     assert_reaped(5)
 
+
+def _assert_render_failure(session_id: str, env: dict[str, str], assert_reaped: Callable[[int], None]) -> None:
     failed = subprocess.run(
         [sys.executable, "-c", _RENDER_FAILURE_SCRIPT, "transcript", session_id, "--json"],
         env=env,
@@ -602,20 +610,15 @@ def _assert_standalone_export(session_id: str, env: dict[str, str], expected: ob
 def _assert_store_rejections(
     run: Callable[..., subprocess.CompletedProcess[str]], env: dict[str, str], server_url: str, tmp_path: Path, assert_reaped: Callable[[int], None]
 ) -> None:
-    alternate = run(environment={**env, "OPENCODE_DB": str(tmp_path / "empty.sqlite")})
-    assert alternate.returncode != 0
-    assert "Session not found" in alternate.stderr
-    assert_reaped(7)
-
-    remote = run(environment={**env, "OPENCODE_BASE_URL": server_url})
-    assert remote.returncode != 0
-    assert "explicitly configured" in remote.stderr
-    assert_reaped(7)
-
-    memory = run(environment={**env, "OPENCODE_DB": ":memory:"})
-    assert memory.returncode != 0
-    assert ":memory:" in memory.stderr
-    assert_reaped(7)
+    for overrides, message, count in (
+        ({"OPENCODE_DB": str(tmp_path / "empty.sqlite")}, "Session not found", 7),
+        ({"OPENCODE_BASE_URL": server_url}, "explicitly configured", 7),
+        ({"OPENCODE_DB": ":memory:"}, ":memory:", 7),
+    ):
+        rejected = run(environment={**env, **overrides})
+        assert rejected.returncode != 0
+        assert message in rejected.stderr
+        assert_reaped(count)
 
     invalid_database = tmp_path / "not-sqlite.db"
     invalid_database.write_bytes(b"not a sqlite database")

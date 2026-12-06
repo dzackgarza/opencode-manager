@@ -77,21 +77,7 @@ def _assert_startup(
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            result = subprocess.run(
-                ["bash", str(script)],
-                env={
-                    **os.environ,
-                    "HOME": str(tmp_path),
-                    "RUNNER_TEMP": str(tmp_path),
-                    "OPENCODE_AUTH_JSON": "{}",
-                    "OPENCODE_BASE_URL": url,
-                    "GITHUB_ENV": str(github_env),
-                },
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
+            result = _run_startup(script, tmp_path, url, github_env)
             assert result.returncode == 0, result.stderr
             assert stalled.is_set() and healthy.is_set()
             assert rejected.is_set() and session_ready.is_set()
@@ -105,3 +91,21 @@ def _assert_startup(
             thread.join()
             if pid_file.exists():
                 os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+
+def _run_startup(script: Path, tmp_path: Path, url: str, github_env: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(script)],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "RUNNER_TEMP": str(tmp_path),
+            "OPENCODE_AUTH_JSON": "{}",
+            "OPENCODE_BASE_URL": url,
+            "GITHUB_ENV": str(github_env),
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
