@@ -8,6 +8,12 @@ if [[ -n ${GITHUB_ENV:-} ]]; then
   printf 'NO_PROXY=%s\nno_proxy=%s\n' "$NO_PROXY" "$no_proxy" >> "$GITHUB_ENV"
 fi
 umask 077
+proof_root=$(mktemp -d "$RUNNER_TEMP/opencode-proof.XXXXXXXX")
+export OPENCODE_DB="$proof_root/proof.db"
+export XDG_CONFIG_HOME="$proof_root/config"
+export XDG_STATE_HOME="$proof_root/state"
+export OPENCODE_DISABLE_AUTOUPDATE=true
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
 mkdir -p "$HOME/.local/share/opencode"
 printf '%s' "$OPENCODE_AUTH_JSON" > "$HOME/.local/share/opencode/auth.json"
 unset OPENCODE_AUTH_JSON
