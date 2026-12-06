@@ -2,6 +2,8 @@ import os
 import signal
 import socket
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -46,51 +48,50 @@ def test_legacy_startup_requires_health_and_session_api(tmp_path: Path, monkeypa
             self.end_headers()
             self.wfile.write(body)
 
-    _assert_startup(tmp_path, monkeypatch, HealthHandler, stalled, release, healthy, rejected, session_ready)
+    with _startup_files(tmp_path) as github_env, _startup_server(HealthHandler, release, monkeypatch) as url:
+        script = Path(__file__).resolve().parents[1] / ".github/scripts/start-legacy-proof-server.sh"
+        result = _run_startup(script, tmp_path, url, github_env)
+        assert result.returncode == 0, result.stderr
+        assert stalled.is_set() and healthy.is_set()
+        assert rejected.is_set() and session_ready.is_set()
+        for line in github_env.read_text().splitlines():
+            name, value = line.split("=", 1)
+            monkeypatch.setenv(name, value)
+        require_live_session_api(url)
 
 
-def _assert_startup(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    handler: type[BaseHTTPRequestHandler],
-    stalled: Event,
-    release: Event,
-    healthy: Event,
-    rejected: Event,
-    session_ready: Event,
-) -> None:
+@contextmanager
+def _startup_files(tmp_path: Path) -> Iterator[Path]:
     legacy = tmp_path / "opencode-legacy" / "opencode"
     legacy.parent.mkdir()
     legacy.write_text("#!/bin/sh\nexec sleep 60\n")
     legacy.chmod(0o700)
-    pid_file = tmp_path / "opencode-serve.pid"
     github_env = tmp_path / "github-env"
     github_env.touch()
-    script = Path(__file__).resolve().parents[1] / ".github/scripts/start-legacy-proof-server.sh"
+    pid_file = tmp_path / "opencode-serve.pid"
+    try:
+        yield github_env
+    finally:
+        if pid_file.exists():
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+
+@contextmanager
+def _startup_server(handler: type[BaseHTTPRequestHandler], release: Event, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, socket.socket() as proxy:
         proxy.bind(("127.0.0.1", 0))
         proxy.listen()
         for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.getsockname()[1]}")
-        url = f"http://127.0.0.1:{server.server_port}"
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            result = _run_startup(script, tmp_path, url, github_env)
-            assert result.returncode == 0, result.stderr
-            assert stalled.is_set() and healthy.is_set()
-            assert rejected.is_set() and session_ready.is_set()
-            for line in github_env.read_text().splitlines():
-                name, value = line.split("=", 1)
-                monkeypatch.setenv(name, value)
-            require_live_session_api(url)
+            yield f"http://127.0.0.1:{server.server_port}"
         finally:
             release.set()
             server.shutdown()
             thread.join()
-            if pid_file.exists():
-                os.kill(int(pid_file.read_text()), signal.SIGTERM)
 
 
 def _run_startup(script: Path, tmp_path: Path, url: str, github_env: Path) -> subprocess.CompletedProcess[str]:
