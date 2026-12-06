@@ -15,6 +15,7 @@ import httpx
 from cyclopts import App, Parameter
 
 from .client import (
+    JsonDict,
     OpenCodeManagerClient,
     SubmissionRequest,
     WaitConfig,
@@ -37,6 +38,8 @@ from .contracts import (
 )
 from .errors import OpxError
 from .transcript import RenderOptions, render_transcript_json, render_transcript_markdown
+from .transcript_source import fetch_transcript
+from .v2 import SessionAPI
 
 app = App(
     name="ocm",
@@ -163,15 +166,16 @@ def _server_checks(command: DoctorCommand, resolved_base_url: str) -> list[Docto
         timeout=command.timeout_sec,
         follow_redirects=True,
     ) as client:
-        for name, path in (("server_app", "/app"), ("server_health", "/global/health")):
-            try:
-                response = client.get(path)
-                ok = response.status_code == 200
-                detail = f"{path} returned {response.status_code}."
-            except httpx.HTTPError as exc:
-                ok = False
-                detail = f"{path} failed: {exc}"
-            checks.append(DoctorCheck(name=name, ok=ok, detail=detail))
+        try:
+            path = "/api/session/active" if SessionAPI.detect(client) else "/session"
+            checks.append(DoctorCheck(name="server_app", ok=True, detail=f"{path} returned valid session data."))
+        except (httpx.HTTPError, OpxError) as exc:
+            checks.append(DoctorCheck(name="server_app", ok=False, detail=f"Session API check failed: {exc}"))
+        try:
+            response = client.get("/global/health", headers={"Accept": "application/json"})
+            checks.append(DoctorCheck(name="server_health", ok=response.status_code == 200, detail=f"/global/health returned {response.status_code}."))
+        except httpx.HTTPError as exc:
+            checks.append(DoctorCheck(name="server_health", ok=False, detail=f"/global/health failed: {exc}"))
     return checks
 
 
@@ -194,7 +198,10 @@ def _doctor_report(command: DoctorCommand) -> DoctorReport:
 
 
 def _render_live_transcript(client: OpenCodeManagerClient, command: TranscriptCommand) -> str:
-    exported = client.transcript_export(command.session_id)
+    return _render_export(client.transcript_export(command.session_id), command)
+
+
+def _render_export(exported: JsonDict, command: TranscriptCommand) -> str:
     if command.json_output:
         return json_lib.dumps(render_transcript_json(exported), indent=2)
     return render_transcript_markdown(exported, RenderOptions(saved_copy_path=command.output))
@@ -352,10 +359,8 @@ def wait(command: Annotated[WaitCommand, Parameter(name="*")], *, timeout_sec: f
 
 @app.command
 def transcript(command: Annotated[TranscriptCommand, Parameter(name="*")]) -> None:
-    """Render the canonical transcript for a live session."""
-    with OpenCodeManagerClient() as client:
-        content = _render_live_transcript(client, command)
-    _write_transcript_output(content, command)
+    """Render the canonical transcript for a live or persisted local session."""
+    _write_transcript_output(_render_export(fetch_transcript(command.session_id), command), command)
 
 
 @app.command
