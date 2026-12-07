@@ -79,6 +79,11 @@ jobs:
         echo '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0  opencode.tar.gz' | sha256sum -c -
         tar -xzf opencode.tar.gz
         echo "OPENCODE_232_BIN=$RUNNER_TEMP/opencode-v232/opencode" >> "$GITHUB_ENV"
+    - name: Prepare legacy OpenCode plugin dependencies before server startup
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/opencode-legacy-config"
+        npm --prefix "$RUNNER_TEMP/opencode-legacy-config" install --ignore-scripts --audit=true --package-lock=true --save-exact @opencode-ai/plugin@1.18.18
     - name: Run checks with the authenticated legacy proof server
       env:
         OPENCODE_AUTH_JSON: ${{ secrets.OPENCODE_AUTH_JSON }}
@@ -86,15 +91,7 @@ jobs:
         set -euo pipefail
         (umask 077; exec env -u OPENCODE_AUTH_JSON python3 .github/scripts/legacy-proof-trace.py "$RUNNER_TEMP/opencode-trace.port" > "$RUNNER_TEMP/opencode-trace.log" 2> "$RUNNER_TEMP/opencode-trace.err") &
         trace_pid=$!
-        profile_dir=$(mktemp -d "$RUNNER_TEMP/opencode-inspector.XXXXXXXX")
-        (umask 077; exec env -u OPENCODE_AUTH_JSON python3 .github/scripts/legacy-proof-profile.py "$profile_dir") > "$profile_dir/collector.log" 2>&1 &
-        profile_pid=$!
-        trap 'kill "$trace_pid" "$profile_pid" 2>/dev/null || true; if [[ -f "$RUNNER_TEMP/opencode-serve.pid" ]]; then kill "$(cat "$RUNNER_TEMP/opencode-serve.pid")" 2>/dev/null || true; fi' EXIT
-        for attempt in {1..50}; do
-          if [[ -f "$profile_dir/listening" ]]; then break; fi
-          sleep 0.1
-        done
-        [[ -f "$profile_dir/listening" ]]
+        trap 'kill "$trace_pid" 2>/dev/null || true; if [[ -f "$RUNNER_TEMP/opencode-serve.pid" ]]; then kill "$(cat "$RUNNER_TEMP/opencode-serve.pid")" 2>/dev/null || true; fi' EXIT
         for attempt in {1..50}; do
           if [[ -s "$RUNNER_TEMP/opencode-trace.port" ]]; then break; fi
           sleep 0.1
@@ -106,26 +103,20 @@ jobs:
         export OPENCODE_PROOF_TRACE_LOG="$RUNNER_TEMP/opencode-trace.log"
         export no_proxy="${no_proxy:-${NO_PROXY:-}},127.0.0.1,localhost,::1"
         export NO_PROXY="$no_proxy"
-        BUN_INSPECT="unix:$profile_dir/i" BUN_JSC_sampleInterval=10000 bash .github/scripts/start-legacy-proof-server.sh
+        bash .github/scripts/start-legacy-proof-server.sh
         export OPENCODE_PROOF_PID_FILE="$RUNNER_TEMP/opencode-serve.pid"
         unset OPENCODE_AUTH_JSON OTEL_EXPORTER_OTLP_ENDPOINT
         bash .github/scripts/check-legacy-proof-provider.sh
         curl --noproxy '*' -fsS --connect-timeout 2 --max-time 5 "$OPENCODE_BASE_URL/global/health" | jq -e '.healthy == true and .version == "1.18.18"' >/dev/null
-        result=0
-        just check || result=$?
-        touch "$profile_dir/stop"
-        if wait "$profile_pid" && [[ -s "$profile_dir/profile.json" ]]; then
-          mkdir -p .qc-triage
-          cp "$profile_dir/profile.json" .qc-triage/legacy-profiler.json
+        if just check; then
+          exit 0
         else
-          echo 'Legacy JavaScript sampling profile unavailable.' >&2
-        fi
-        if (( result != 0 )); then
+          result=$?
           ps -o stat= -p "$(cat "$RUNNER_TEMP/opencode-serve.pid")" || true
           tail -n 80 "$OPENCODE_PROOF_TRACE_LOG" || true
           curl --noproxy '*' --silent --output /dev/null --write-out 'Post-QC health: HTTP %{http_code}\n' --connect-timeout 2 --max-time 5 "$OPENCODE_BASE_URL/global/health" || true
+          exit "$result"
         fi
-        exit "$result"
     - name: Retain QC diagnostics
       if: ${{ always() }}
       uses: actions/upload-artifact@v4

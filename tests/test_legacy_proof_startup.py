@@ -68,6 +68,10 @@ def _assert_isolated_server_state(tmp_path: Path) -> None:
     assert root != tmp_path
     assert root.stat().st_mode & 0o777 == 0o700
     assert Path(config) == root / "config" and Path(config).is_dir()
+    prepared = Path(config) / "opencode"
+    assert (prepared / "package-lock.json").read_text() == '{"lockfileVersion":3}'
+    assert (prepared / "node_modules" / ".installation-complete").is_file()
+    assert not (tmp_path / "opencode-legacy-config").exists()
     assert Path(state) == root / "state" and Path(state).is_dir()
     assert Path(cache) == root / "cache" and Path(cache).is_dir()
     assert Path(data) == root / "data" and Path(data).is_dir()
@@ -80,6 +84,10 @@ def _assert_isolated_server_state(tmp_path: Path) -> None:
 
 @contextmanager
 def _startup_files(tmp_path: Path) -> Iterator[Path]:
+    prepared = tmp_path / "opencode-legacy-config"
+    (prepared / "node_modules").mkdir(parents=True)
+    (prepared / "node_modules" / ".installation-complete").touch()
+    (prepared / "package-lock.json").write_text('{"lockfileVersion":3}')
     legacy = tmp_path / "opencode-legacy" / "opencode"
     legacy.parent.mkdir()
     legacy.write_text(
