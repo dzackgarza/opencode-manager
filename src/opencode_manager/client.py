@@ -260,13 +260,15 @@ def _merge_system_prompts(existing: list[str], prompt_system: str | None) -> str
 class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
     """Mixed SDK + raw HTTP client for the workflow CLI."""
 
-    def __init__(self, *, timeout: float = 180.0) -> None:
-        self._base_url = base_url()
+    def __init__(self, *, timeout: float = 180.0, local_url: str | None = None, auth: httpx.Auth | None = None) -> None:
+        self._base_url = local_url if local_url is not None else base_url()
         self._http = httpx.Client(
             base_url=self._base_url,
-            headers=auth_headers(),
+            headers=auth_headers() if auth is None else {},
+            auth=auth,
             timeout=timeout,
-            follow_redirects=True,
+            follow_redirects=local_url is None,
+            trust_env=local_url is None,
         )
         self._sdk = Opencode(base_url=self._base_url, timeout=timeout, max_retries=0)
         self._v2_detected: bool | None = None
@@ -332,11 +334,11 @@ class OpenCodeManagerClient(AbstractContextManager["OpenCodeManagerClient"]):
             api.delete(session_id)
             return
         context = context or self.session_context(session_id)
-        self._sdk.session.delete(
-            session_id,
-            extra_headers=session_headers(context),
-            extra_query={"directory": context.directory} if context.directory else None,
-        )
+        headers = session_headers(context)
+        query = {"directory": context.directory} if context.directory else None
+        if self._sdk.session.abort(session_id, extra_headers=headers, extra_query=query) is not True:
+            raise PromptDeliveryError(f"OpenCode did not confirm cancellation of session {session_id}.")
+        self._sdk.session.delete(session_id, extra_headers=headers, extra_query=query)
 
     def list_messages(self, session_id: str, *, context: SessionContext | None = None) -> list[JsonDict]:
         """Load the full message transcript for a session."""

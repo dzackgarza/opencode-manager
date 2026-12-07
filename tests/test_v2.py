@@ -11,20 +11,20 @@ from opencode_manager.v2 import SessionAPI, SubmissionMode, normalize_message, o
 
 
 def test_detection_distinguishes_legacy_ui_from_v2_and_propagates_auth_errors() -> None:
-    for response, expected in (
-        (httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"}), False),
-        (httpx.Response(404), False),
-        (httpx.Response(200, json={"data": {}}), True),
+    for response in (
+        httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"}),
+        httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "Text/HTML; charset=UTF-8"}),
+        httpx.Response(404),
     ):
-        with httpx.Client(
-            base_url="http://test",
-            transport=httpx.MockTransport(
-                lambda request, response=response: (
-                    response if request.url.path == "/api/session/active" else httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"})
-                )
-            ),
-        ) as http:
-            assert SessionAPI.detect(http) is expected
+
+        def respond(request: httpx.Request, response: httpx.Response = response) -> httpx.Response:
+            if request.url.path == "/api/session/active":
+                return httpx.Response(200, json={"data": {}})
+            assert request.url.path == "/session"
+            return response
+
+        with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as http:
+            assert SessionAPI.detect(http) is True
     with (
         httpx.Client(base_url="http://test", transport=httpx.MockTransport(lambda _: httpx.Response(401))) as http,
         pytest.raises(httpx.HTTPStatusError),
@@ -43,6 +43,36 @@ def test_detection_prefers_legacy_on_transitional_server() -> None:
 
     with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as http:
         assert SessionAPI.detect(http) is False
+
+
+def test_legacy_detection_does_not_require_transitional_active_route() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/api/session/active":
+            raise httpx.ReadTimeout("transitional route unavailable", request=request)
+        pytest.fail(f"Unexpected request: {request.url.path}")
+
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as http:
+        assert SessionAPI.detect(http) is False
+
+
+@pytest.mark.parametrize(
+    "active_response",
+    [
+        httpx.Response(404),
+        httpx.Response(200, text="<html>UI</html>", headers={"Content-Type": "text/html"}),
+    ],
+)
+def test_detection_requires_a_real_session_api(active_response: httpx.Response) -> None:
+    with (
+        httpx.Client(
+            base_url="http://test",
+            transport=httpx.MockTransport(lambda request: active_response if request.url.path == "/api/session/active" else httpx.Response(404)),
+        ) as http,
+        pytest.raises((httpx.HTTPStatusError, PromptDeliveryError)),
+    ):
+        SessionAPI.detect(http)
 
 
 def test_cursor_is_opaque_and_order_is_only_sent_on_first_page() -> None:
@@ -241,8 +271,8 @@ def test_v2_nonblocking_submission_preserves_wire_contract(mode: SubmissionMode)
     assert result.session_id == "ses_test"
     assert result.assistant_message is None
     expected = [
-        ("GET", "/api/session/active"),
         ("GET", "/session"),
+        ("GET", "/api/session/active"),
         ("POST", "/api/session/ses_test/model"),
         ("POST", "/api/session/ses_test/prompt"),
     ]
